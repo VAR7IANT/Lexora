@@ -5,6 +5,10 @@
 ## [未发布]
 
 ### 新增
+
+- 桌面 Alpha 连续组字会话和 C ABI v1。提供分段选词、个人词候选重排、默认关闭的会话学习、隐私模式与清除统计。
+- Windows x64 TSF、候选窗、设置程序及离线安装卸载。提供 macOS InputMethodKit 适配器和打包脚本。
+- OpenCC 繁转简资源和 54 条 Alpha 输入质量样例。
 - Phase 0：可行性分析、架构与平台矩阵、威胁模型、个人词库数据模型、端到端加密同步协议草案、路线图、ADR-0001 至 ADR-0006。
 - Monorepo 目录结构与基础 CI。
 - 模块 1：Rust workspace；`lexora-dictionary`（词条与 CRDT 合并规则、HLC、存储接口）与 `lexora-engine`（引擎抽象、输入上下文与隐私策略）。

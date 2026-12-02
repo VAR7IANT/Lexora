@@ -24,3 +24,7 @@ tempfile = "3"
 
 [lints]
 workspace = true
+
+[[example]]
+name = "alpha_quality"
+required-features = ["native"]

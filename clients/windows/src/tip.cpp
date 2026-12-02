@@ -1,6 +1,7 @@
 #include "common.h"
 #include "runtime.h"
 
+#include <initguid.h>
 #include <inputscope.h>
 #include <oleauto.h>
 #include <algorithm>

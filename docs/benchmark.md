@@ -75,3 +75,20 @@ import_tables:
 ```
 
 该基准衡量组字查询和基准进程的内存。完整键盘事件、客户端空闲内存、真实场景命中率及微软拼音对照待测。
+
+## v0.1.0-alpha.1 连续组字基线
+
+通过 `core/desktop/examples/alpha_quality.rs` 逐键调用 C ABI，关闭个性化。使用 [54 条 Lexora 自编样例](../benchmarks/quality/alpha.tsv)，按仓库 MIT OR Apache-2.0 许可分发。使用固定版本的 Luna Pinyin、Rime Essay、OpenCC 繁转简和 librime 1.13.1。在 Debian 13 x86_64 云环境使用 Release 构建，预热一遍后采样 19 遍。
+
+| 场景 | Top‑1 | Top‑5 |
+| --- | ---: | ---: |
+| 全拼 | 12/12 | 12/12 |
+| 长句 | 8/10 | 8/10 |
+| 简拼 | 3/8 | 7/8 |
+| 错拼 | 0/8 | 2/8 |
+| 专业术语 | 6/8 | 6/8 |
+| 中英文混输 | 0/8 | 0/8 |
+
+10,773 次键事件的 P50 为 0.096 ms，P95 为 2.377 ms，峰值 RSS 为 19,648 KiB。错拼和混输仍有明确的质量缺口。桌面 UI、完整应用输入及微软拼音的对照数据待测。
+
+先使用 [固定的词库源](../dictionaries/rime/sources.json) 和 `dictionaries/rime/` 的 YAML 方案通过 librime 1.13.1 的 `rime_deployer --build` 生成预编译资源。把 OpenCC 的 `t2s.json`、`TSPhrases.ocd2` 和 `TSCharacters.ocd2` 放在目标资源目录的 `opencc/`。然后运行 `cargo run --release --locked -p lexora-desktop --features native --example alpha_quality -- <预编译资源目录> benchmarks/quality/alpha.tsv`。

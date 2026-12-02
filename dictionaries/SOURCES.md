@@ -5,8 +5,10 @@
 | 词库 | 来源 | 许可证 | 再分发条件 | 状态 |
 | --- | --- | --- | --- | --- |
 | `core/rime/tests/data/` 测试词库 | Lexora 贡献者手工编写的少量常见词 | MIT OR Apache-2.0 | 无 | 仅用于测试 |
-| Luna Pinyin | Debian `rime-data-luna-pinyin`，上游 rime/rime-luna-pinyin | LGPL-3 | 保留来源与版权声明，分发前复核源数据义务 | 仅本地基准 |
-| Rime Essay | Debian `rime-essay`，上游 rime/rime-essay | LGPL-3 | 保留来源与版权声明，分发前复核源数据义务 | 仅本地基准 |
+| Luna Pinyin | Debian `rime-data-luna-pinyin`，上游 rime/rime-luna-pinyin | LGPL-3 | 保留来源与版权声明，分发前复核源数据义务 | 本地基准及 Alpha 测试包 |
+| Rime Essay | Debian `rime-essay`，上游 rime/rime-essay | LGPL-3 | 保留来源与版权声明，分发前复核源数据义务 | 本地基准及 Alpha 测试包 |
+| OpenCC 繁转简 | librime 1.13.1 的依赖产物 | Apache-2.0 | 保留许可与来源说明 | Alpha 测试包 |
+| Alpha 质量测试集 | Lexora 贡献者编写的 54 条样例 | MIT OR Apache-2.0 | 保留许可声明 | 仅测试 |
 
 ## 规则
 

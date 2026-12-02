@@ -136,6 +136,12 @@
     return NO;
 }
 
+- (void)commitComposition:(id)sender {
+    if (!_marked || IsSecureEventInputEnabled() ||
+        ![self apply:LEXORA_ENTER value:0 client:sender]) [self reset:sender];
+    if (_marked) [self reset:sender];
+}
+
 - (NSArray *)candidates:(id)sender {
     return _choices ?: @[];
 }
@@ -156,7 +162,7 @@ int main(void) {
         [NSApplication sharedApplication];
         NSBundle *bundle = NSBundle.mainBundle;
         NSString *connection = [bundle objectForInfoDictionaryKey:@"InputMethodConnectionName"];
-        IMKServer *server = [[IMKServer alloc] initWithName:connection bundleIdentifier:bundle.bundleIdentifier];
+        __attribute__((objc_precise_lifetime)) IMKServer *server = [[IMKServer alloc] initWithName:connection bundleIdentifier:bundle.bundleIdentifier];
         if (!server) return 1;
         [NSApp run];
         return 0;
