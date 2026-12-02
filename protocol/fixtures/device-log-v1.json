@@ -1,0 +1,70 @@
+{
+  "account": "095b005a47a44b53639ab69c38aee047",
+  "entries": [
+    {
+      "account": "095b005a47a44b53639ab69c38aee047",
+      "index": 0,
+      "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+      "action": "add",
+      "device": {
+        "sign_pk": "09576456347eff3558c2954a0baac93681fde5da1f67b44dba8fee638479ba1b",
+        "kx_pk": "0ebc0d74636ba241e886d04ae2cf8a1b9605cb39a19ccf228836ea5f8c45881a"
+      },
+      "recovery_pk": "403f8e9c9c33155760980c2fca8c614f0383eaec404ce479bcd7779a60904162",
+      "issuer": "c8b9efdd310a52584332afdae65259f6",
+      "issued_at": 1000,
+      "sig": "ba9ac482d9e0757cb28b30d8600f065199440c223dd2106721c4c2e49453a563ff5bdf110ba484048e634a13fe634d734cc9f4651d83d539664fdd95567e910b"
+    },
+    {
+      "account": "095b005a47a44b53639ab69c38aee047",
+      "index": 1,
+      "prev": "d3b2edaca2ac17082bf393ca8c68e5fff8d786c2bdaaa3034b3be27b487e0c22",
+      "action": "add",
+      "device": {
+        "sign_pk": "46fc168391f8900777a626ebb302aa3ef797e87772b2476f0561440f65a1cf03",
+        "kx_pk": "808032dbbf012ba5da8a5092fac64777abecb761636befd9cb5f82866f8fee35"
+      },
+      "issuer": "c8b9efdd310a52584332afdae65259f6",
+      "issued_at": 2000,
+      "sig": "e44cb563602364bc7ddfb2ace6970951beda0c108de21cf5ac2abe5fc104284b4c9c535f424d1afb5a29220929af9994f1c4050f9f334ca52d3ecdf03715ca02"
+    },
+    {
+      "account": "095b005a47a44b53639ab69c38aee047",
+      "index": 2,
+      "prev": "0266d6ed3e3e7a6ab8d57a0baca546d3e32a68bc93dda988147de22d645ed0fb",
+      "action": "revoke",
+      "device": "c8b9efdd310a52584332afdae65259f6",
+      "issuer": "d5dafc3acf4cd17b08738f8f1887a647",
+      "issued_at": 3000,
+      "sig": "1f378d4ac17572f1f2c031e22095761cba95629e4ab51bd79815e9617c031efee4e365ff8097792f641845bd49d71b35145eee310089b2fb337294ccccd2400c"
+    },
+    {
+      "account": "095b005a47a44b53639ab69c38aee047",
+      "index": 3,
+      "prev": "20493c196440e5c6728b28ad5c96fd653144cce5b98501539f5588c80b09c4c7",
+      "action": "add",
+      "device": {
+        "sign_pk": "5faea563943d6948fbb318246d07f8e5da06ad98089b308b2941700f418edf93",
+        "kx_pk": "e6d673ef477cfc2f0a3d39fb2319fcee1fe2cae2bfcabe6e2e2c8c48e37c5e43"
+      },
+      "issuer": "2aa731a5247f5b23df1c2457bb00558f",
+      "issued_at": 4000,
+      "sig": "8089c4115a601156515040aecd029e7fc61bb76857c8a074ee7be3e078d595fa4c362bada7d5eaa7120b576bd33d5b58e1134e72bf318633b23d1a51cdc2cd02"
+    },
+    {
+      "account": "095b005a47a44b53639ab69c38aee047",
+      "index": 4,
+      "prev": "2efb53079a3b2e32323bb18ffcd4afba4cc04cb76902da5e4fc2d1134621c3a2",
+      "action": "recovery-rotate",
+      "recovery_pk": "de7b1bb8439db10487ded4ff43de5fdd96df9c92aef9e8dd6dec34d4d2662c9a",
+      "issuer": "f2526e404924df9b1ff724a2f74951b3",
+      "issued_at": 5000,
+      "sig": "701917f094bcef0014a21c3acc9213099c069639f92b89b3534a596b17c670c4f496fc4910d3c28e9d111466b28fbd287337b7b4e9caa81b352fe6631fb22702"
+    }
+  ],
+  "head": {
+    "index": 4,
+    "hash": "583836b3ffd23a62c4f9ebc3c28152155b3dff352b2a33a73ecb233d0dbb1ba5"
+  },
+  "active": 2
+}

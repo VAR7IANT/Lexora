@@ -7,6 +7,7 @@ members = [
     "core/engine",
     "core/rime",
     "core/storage",
+    "core/sync",
 ]
 
 [workspace.package]
@@ -22,6 +23,7 @@ lexora-crypto = { path = "core/crypto" }
 lexora-dictionary = { path = "core/dictionary" }
 lexora-engine = { path = "core/engine" }
 lexora-storage = { path = "core/storage" }
+lexora-sync = { path = "core/sync" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
