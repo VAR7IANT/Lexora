@@ -9,6 +9,7 @@
 - Monorepo 目录结构与基础 CI。
 - 模块 1：Rust workspace；`lexora-dictionary`（词条与 CRDT 合并规则、HLC、存储接口）与 `lexora-engine`（引擎抽象、输入上下文与隐私策略）。
 - 模块 2：`UserDictionary` 内存词库与导入导出（TXT / CSV / JSON / Rime，导入前预览）；`lexora-storage` SQLite 持久化（WAL、secure_delete、架构版本与损坏检测，记录编解码层可替换）。
+- 模块 7：`lexora-server` 自托管同步服务器（设备日志与信封验证、挑战签名认证、恢复受限令牌、二维码与 SAS 配对、限速、管理接口、邀请码命令）。
 
 - 原生 librime 后端支持离线全拼、基础简拼、候选翻页与分段选词上屏，并提供开发基准与原生集成测试。
 
