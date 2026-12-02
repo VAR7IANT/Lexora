@@ -1,0 +1,17 @@
+[package]
+name = "lexora-engine"
+description = "Lexora 输入引擎抽象：引擎 trait、候选词、输入上下文与隐私策略"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+lexora-dictionary.workspace = true
+serde.workspace = true
+thiserror.workspace = true
