@@ -98,6 +98,10 @@ impl UserDictionary {
     pub fn setting(&self, key: &str) -> Option<&Setting> {
         self.settings.get(key)
     }
+
+    pub fn settings(&self) -> impl Iterator<Item = &Setting> {
+        self.settings.values()
+    }
 }
 
 /// 本地编辑操作。
