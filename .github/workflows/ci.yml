@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# 最小权限：默认只读。
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  hygiene:
+    name: 仓库卫生（凭据扫描）
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash scripts/check-secrets.sh
+
+  rust:
+    name: Rust 核心
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: hashFiles('Cargo.toml') != ''
+        name: 安装工具链
+        run: rustup show && rustup component add rustfmt clippy
+      - if: hashFiles('Cargo.toml') != ''
+        run: cargo fmt --all -- --check
+      - if: hashFiles('Cargo.toml') != ''
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - if: hashFiles('Cargo.toml') != ''
+        run: cargo test --workspace --locked
+
+  rust-supply-chain:
+    name: Rust 依赖审计（许可证 / 漏洞 / 来源）
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: hashFiles('Cargo.toml') != ''
+        run: cargo install --locked cargo-deny@0.22.1
+      - if: hashFiles('Cargo.toml') != ''
+        run: cargo deny --locked check
+
+  go:
+    name: Go 同步服务器
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: hashFiles('server/go.mod') != ''
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: server/go.mod
+          cache: false
+      - if: hashFiles('server/go.mod') != ''
+        run: test -z "$(gofmt -l .)"
+      - if: hashFiles('server/go.mod') != ''
+        run: go vet ./...
+      - if: hashFiles('server/go.mod') != ''
+        run: go test -race ./...
+      - if: hashFiles('server/go.mod') != ''
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
