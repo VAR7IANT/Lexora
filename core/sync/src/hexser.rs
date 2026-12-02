@@ -26,3 +26,26 @@ pub fn de<'de, D: Deserializer<'de>, const N: usize>(d: D) -> Result<[u8; N], D:
     }
     Ok(out)
 }
+
+/// `Option<[u8; N]>` 的十六进制编码；`None` 编码为缺省字段（配合 `skip_serializing_if`）。
+pub mod opt {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn ser<S: Serializer, const N: usize>(
+        b: &Option<[u8; N]>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        match b {
+            Some(b) => super::ser(b, s),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn de<'de, D: Deserializer<'de>, const N: usize>(
+        d: D,
+    ) -> Result<Option<[u8; N]>, D::Error> {
+        #[derive(Deserialize)]
+        struct W<const M: usize>(#[serde(deserialize_with = "super::de")] [u8; M]);
+        Ok(Option::<W<N>>::deserialize(d)?.map(|w| w.0))
+    }
+}

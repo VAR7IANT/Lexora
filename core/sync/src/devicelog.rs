@@ -17,13 +17,19 @@ pub enum Action {
     /// 添加设备；创世条目同时写入恢复签名公钥。
     Add {
         device: DevicePublic,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            serialize_with = "hexser::opt::ser",
+            deserialize_with = "hexser::opt::de"
+        )]
         recovery_pk: Option<[u8; 32]>,
     },
     Revoke {
         device: DeviceId,
     },
     RecoveryRotate {
+        #[serde(serialize_with = "hexser::ser", deserialize_with = "hexser::de")]
         recovery_pk: [u8; 32],
     },
 }

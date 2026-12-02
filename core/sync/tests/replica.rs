@@ -110,13 +110,14 @@ fn concurrent_edits_converge_in_any_order() {
     let e1 = a.push();
     b.pull(&e1).unwrap();
     c.pull(&e1).unwrap();
-    // 三台设备同时编辑同一词条并各自提升词频。
-    a.dict.set_pinned(&id, Some(0), 100).unwrap();
+    // 三台设备同时编辑同一词条并各自提升词频。墙钟取大于 pull 时观察到的 50_000，
+    // 避免 HLC 相同而由随机设备号决定胜负。
+    a.dict.set_pinned(&id, Some(0), 60_100).unwrap();
     a.dict.record_use(&id).unwrap();
-    b.dict.set_weight_adjust(&id, 5, 101).unwrap();
+    b.dict.set_weight_adjust(&id, 5, 60_101).unwrap();
     b.dict.record_use(&id).unwrap();
     b.dict.record_use(&id).unwrap();
-    c.dict.set_weight_adjust(&id, -3, 102).unwrap();
+    c.dict.set_weight_adjust(&id, -3, 60_102).unwrap();
     let (ea, eb, ec) = (a.push(), b.push(), c.push());
     a.pull(&ec).unwrap();
     a.pull(&eb).unwrap();

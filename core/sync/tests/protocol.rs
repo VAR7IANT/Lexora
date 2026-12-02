@@ -269,3 +269,17 @@ fn recovery_identity_can_only_add_devices() {
     )
     .unwrap();
 }
+
+#[test]
+fn ids_and_keys_serialize_as_lowercase_hex() {
+    let acc = AccountId::generate().unwrap();
+    let j = serde_json::to_string(&acc).unwrap();
+    assert_eq!(j.len(), 34);
+    assert!(j
+        .trim_matches('"')
+        .bytes()
+        .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)));
+    let back: AccountId = serde_json::from_str(&j).unwrap();
+    assert_eq!(back, acc);
+    assert!(serde_json::from_str::<AccountId>(&j.to_uppercase()).is_err());
+}

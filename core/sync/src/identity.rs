@@ -11,8 +11,15 @@ use crate::SyncError;
 
 macro_rules! id16 {
     ($name:ident) => {
+        /// JSON 中编码为 32 位小写十六进制字符串（与 Go 服务器一致）。
         #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-        pub struct $name(pub [u8; 16]);
+        pub struct $name(
+            #[serde(
+                serialize_with = "crate::hexser::ser",
+                deserialize_with = "crate::hexser::de"
+            )]
+            pub [u8; 16],
+        );
 
         impl fmt::Debug for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -51,7 +58,15 @@ impl DeviceId {
 /// 设备的公开身份：签名公钥与密钥协商公钥。
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct DevicePublic {
+    #[serde(
+        serialize_with = "crate::hexser::ser",
+        deserialize_with = "crate::hexser::de"
+    )]
     pub sign_pk: [u8; 32],
+    #[serde(
+        serialize_with = "crate::hexser::ser",
+        deserialize_with = "crate::hexser::de"
+    )]
     pub kx_pk: [u8; 32],
 }
 
