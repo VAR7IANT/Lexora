@@ -66,7 +66,9 @@ func TestLogAppendOrderAndRevokeTokens(t *testing.T) {
 	s := open(t)
 	acc := account(t, s)
 	dev := rnd(16)
-	_ = s.PutToken(ctx, rnd(32), Token{Account: acc, Device: dev, ExpiresAt: 1000})
+	if err := s.PutToken(ctx, rnd(32), Token{Account: acc, Device: dev, ExpiresAt: 1000}, 0); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.AppendLog(ctx, acc, 2, []byte("{}"), nil); !errors.Is(err, ErrConflict) {
 		t.Fatalf("跳号应冲突: %v", err)
 	}
@@ -177,5 +179,27 @@ func TestPairingStateAndAttempts(t *testing.T) {
 	}
 	if _, err := s.GetPairing(ctx, id, 600); !errors.Is(err, ErrNotFound) {
 		t.Fatal("过期会话不可读")
+	}
+}
+
+func TestPutTokenRejectsStaleLogHead(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	acc := account(t, s)
+	dev := rnd(16)
+	if err := s.AppendLog(ctx, acc, 1, []byte("{}"), dev); err != nil {
+		t.Fatal(err)
+	}
+	// 按旧链头（0）验证得到的令牌不得在撤销之后落库。
+	if err := s.PutToken(ctx, rnd(32), Token{Account: acc, Device: dev, ExpiresAt: 1000}, 0); !errors.Is(err, ErrConflict) {
+		t.Fatalf("旧链头应冲突: %v", err)
+	}
+	var n int
+	_ = s.db.QueryRow("SELECT COUNT(*) FROM tokens").Scan(&n)
+	if n != 0 {
+		t.Fatal("不应写入令牌")
+	}
+	if err := s.PutToken(ctx, rnd(32), Token{Account: acc, Device: rnd(16), ExpiresAt: 1000}, 1); err != nil {
+		t.Fatal(err)
 	}
 }

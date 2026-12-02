@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
@@ -126,6 +127,7 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 		denied()
 		return
 	}
+	head, _ := l.Head()
 	var pk protocol.Bytes32
 	restricted := false
 	ttl := s.cfg.TokenTTL
@@ -154,7 +156,12 @@ func (s *Server) token(w http.ResponseWriter, r *http.Request) {
 	exp := now.Add(ttl).Unix()
 	if err := s.st.PutToken(ctx, sum[:], store.Token{
 		Account: req.Account[:], Device: req.Device[:], Restricted: restricted, ExpiresAt: exp,
-	}); err != nil {
+	}, head); err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			// 验证期间设备日志已变化：按失败处理，客户端重新认证。
+			denied()
+			return
+		}
 		s.storeErr(w, err)
 		return
 	}

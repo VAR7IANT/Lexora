@@ -41,12 +41,26 @@ type Token struct {
 	ExpiresAt  int64
 }
 
-// PutToken 保存令牌哈希。
-func (s *Store) PutToken(ctx context.Context, hash []byte, t Token) error {
-	_, err := s.db.ExecContext(ctx,
-		"INSERT INTO tokens (hash, account, device, restricted, expires_at) VALUES (?, ?, ?, ?, ?)",
-		hash, t.Account, t.Device, t.Restricted, t.ExpiresAt)
-	return err
+// PutToken 保存令牌哈希，仅当设备日志链头仍是 logHead 时写入。
+// 调用方据 logHead 时的日志验证了设备身份；若期间日志前进（例如该设备被撤销），
+// 返回 ErrConflict，避免令牌在撤销之后才落库而逃过 AppendLog 的清理。
+func (s *Store) PutToken(ctx context.Context, hash []byte, t Token, logHead uint64) error {
+	res, err := s.db.ExecContext(ctx,
+		`INSERT INTO tokens (hash, account, device, restricted, expires_at)
+		 SELECT ?, ?, ?, ?, ?
+		 WHERE (SELECT MAX(idx) FROM device_log WHERE account = ?) = ?`,
+		hash, t.Account, t.Device, t.Restricted, t.ExpiresAt, t.Account, logHead)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrConflict
+	}
+	return nil
 }
 
 // LookupToken 按哈希查找未过期令牌。

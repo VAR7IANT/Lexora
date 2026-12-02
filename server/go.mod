@@ -2,6 +2,8 @@ module github.com/VAR7IANT/lexora/server
 
 go 1.26.0
 
+toolchain go1.26.11
+
 require modernc.org/sqlite v1.64.0
 
 require (
