@@ -8,5 +8,6 @@
 | hkdf、sha2 | 密钥派生、ID 哈希 | Apache-2.0 OR MIT | Rust crate |
 | argon2 | 口令派生 | Apache-2.0 OR MIT | Rust crate |
 | zeroize | 密钥清零 | Apache-2.0 OR MIT | Rust crate |
+| modernc.org/sqlite | 同步服务器存储（纯 Go SQLite） | BSD-3-Clause | Go 模块 |
 
 Rust 与 Go 依赖的完整许可证清单由 `cargo deny check licenses` 与 `go-licenses`（计划）生成。发布时附带 SBOM（CycloneDX）。

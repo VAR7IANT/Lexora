@@ -195,6 +195,11 @@
 | GET | `/v1/snapshots/latest` | 令牌 | 最新快照信封 |
 | POST | `/v1/pairing` · `/v1/pairing/join` · `/v1/pairing/{id}/commit` · `/v1/pairing/{id}/reveal` · `/v1/pairing/{id}` · `/v1/pairing/{id}/approve` | 见 §7 | 设备配对（二维码 MAC 方式与带承诺的 SAS 方式） |
 
+配对接口的调用顺序（服务器实现：`server/internal/api/pairing.go`）：
+
+- 二维码：A `POST /v1/pairing {mode:"qr"}` → B `POST /v1/pairing/join {pairing_id, device, mac}` → A `GET /v1/pairing/{id}` 取 B 的公钥并验证 MAC → A 追加 `add` 日志、上传封装密钥 → A `POST /v1/pairing/{id}/approve`（服务器确认 B 已在设备日志中）。
+- SAS：A `POST /v1/pairing {mode:"sas"}` 得到 8 位配对码 → B `POST /v1/pairing/join {code}` 得到 `pairing_id` → B `POST /{id}/commit {commit}` → A `POST /{id}/reveal {device, nonce, head}`（需设备令牌）→ B `POST /{id}/reveal {device, nonce}`（服务器核对承诺）→ 双方显示 SAS → A 追加日志后 `POST /{id}/approve`。
+
 管理 API 使用独立监听地址/端口和独立管理员认证，只能看到元数据（设备、存储量、最后同步时间），看不到明文。
 
 ## 12. 必须覆盖的测试

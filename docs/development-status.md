@@ -33,7 +33,7 @@ Linux x86_64 上复现了 `919efb0` 的 30 项测试和 `3bf264c` 的 56 项测�
 | 4 | librime 引擎集成 | 🟡 | Linux x86_64 验证了 librime 1.13.1、候选翻页、分段选词与离线基准。平台前端及发布包仍待验证 |
 | 5 | 本地词库加密与密钥管理 | 🟡 | [PR #4](https://github.com/VAR7IANT/Lexora/pull/4) 实现记录加密（XChaCha20-Poly1305）、HKDF 派生、Argon2id 口令密钥存储和数据库密钥轮换，并已对齐 SQLite 加固。系统密钥库与实机验收待完成 |
 | 6 | 多端词库同步协议 | 🟡 | `core/m6-sync` 有独立开发代码，主线验收、联网代理和多设备互操作测试待完成 |
-| 7 | Go 自托管同步服务器 | 🟡 | `server/m7-sync` 的 Go 协议包通过 Linux x86_64 的竞态测试与 `go vet`。服务进程、部署与 VPS 验收待完成 |
+| 7 | Go 自托管同步服务器 | ✅ | `server/`：纯 Go SQLite（WAL、secure_delete）；设备日志与信封签名验证、`seq`/`prev_hash` 连续性、409 冲突；挑战-签名认证与令牌哈希存储；恢复身份受限令牌；二维码与 SAS 配对顺序强制与承诺核对；按 IP 限速；独立管理接口与邀请码命令。尚未与 Rust 客户端做端到端联调 |
 | 8 | Windows / macOS / Linux / Android / iOS 客户端适配 | ⬜ | 需要真实设备，验证状态将如实标注 |
 
 详细阶段规划见 [ROADMAP.md](../ROADMAP.md)。
