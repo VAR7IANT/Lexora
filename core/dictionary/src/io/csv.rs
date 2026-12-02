@@ -22,6 +22,8 @@ pub(crate) fn records(input: &str) -> Result<Vec<(usize, Vec<String>)>, usize> {
                     in_quotes = false;
                 }
             }
+            // 引号内的 CRLF 规范化为 LF。
+            (true, '\r') if chars.peek() == Some(&'\n') => {}
             (true, '\n') => {
                 line += 1;
                 field.push('\n');

@@ -5,9 +5,10 @@ use super::csv::escape;
 use super::JsonEntry;
 use crate::{Entry, EntryKind, UserDictionary};
 
+/// TXT 与 Rime 中以 `#` 开头的行是注释，这类词条只能通过 CSV / JSON 导出。
 fn live_words(dict: &UserDictionary) -> impl Iterator<Item = &Entry> {
     dict.entries()
-        .filter(|e| e.is_candidate() && e.kind == EntryKind::Word)
+        .filter(|e| e.is_candidate() && e.kind == EntryKind::Word && !e.text.starts_with('#'))
 }
 
 fn freq_u32(e: &Entry) -> u32 {
@@ -52,6 +53,7 @@ pub fn export_json(dict: &UserDictionary) -> String {
             weight: Some(freq_u32(e)).filter(|w| *w > 0),
             category: category_name(dict, e),
             pinned: *e.pinned.get(),
+            weight_adjust: Some(*e.weight_adjust.get()).filter(|w| *w != 0),
             blocked: *e.blocked.get(),
             note: Some(e.note.get().clone()).filter(|n| !n.is_empty()),
         })

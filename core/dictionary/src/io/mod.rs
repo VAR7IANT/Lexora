@@ -46,6 +46,8 @@ pub struct ImportItem {
     #[serde(default)]
     pub pinned: Option<u16>,
     #[serde(default)]
+    pub weight_adjust: Option<i32>,
+    #[serde(default)]
     pub blocked: bool,
     #[serde(default)]
     pub note: Option<String>,
@@ -85,6 +87,7 @@ pub(crate) struct RawRow {
     pub weight: Option<u32>,
     pub category: Option<String>,
     pub pinned: Option<u16>,
+    pub weight_adjust: Option<i32>,
     pub blocked: bool,
     pub note: Option<String>,
 }
@@ -105,6 +108,7 @@ impl RawRow {
             weight,
             category: None,
             pinned: None,
+            weight_adjust: None,
             blocked: false,
             note: None,
         }
@@ -174,6 +178,7 @@ pub fn parse(
             weight: row.weight,
             category: row.category,
             pinned: row.pinned,
+            weight_adjust: row.weight_adjust,
             blocked: row.blocked,
             note: row.note,
         };
@@ -241,6 +246,9 @@ pub fn apply(
         }
         if let Some(p) = item.pinned {
             dict.set_pinned(&id, Some(p), wall_ms)?;
+        }
+        if let Some(w) = item.weight_adjust {
+            dict.set_weight_adjust(&id, w, wall_ms)?;
         }
         if item.blocked {
             dict.set_blocked(&id, true, wall_ms)?;
@@ -330,6 +338,8 @@ pub(crate) struct JsonEntry {
     pub category: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight_adjust: Option<i32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub blocked: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -369,6 +379,7 @@ fn parse_json(input: &str, errors: &mut Vec<ImportIssue>) -> Vec<RawRow> {
             weight: e.weight,
             category: e.category,
             pinned: e.pinned,
+            weight_adjust: e.weight_adjust,
             blocked: e.blocked,
             note: e.note.filter(|n| !n.is_empty()),
         })

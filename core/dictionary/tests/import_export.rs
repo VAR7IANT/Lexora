@@ -77,6 +77,7 @@ fn json_round_trip_preserves_fields() {
         .unwrap();
     d.set_pinned(&id, Some(1), 2).unwrap();
     d.set_note(&id, "备注", 3).unwrap();
+    d.set_weight_adjust(&id, -4, 3).unwrap();
     let cat = d.upsert_category(PresetCategory::Linux.id(), "Linux", 4);
     d.set_category(&id, Some(cat), 5).unwrap();
     let hidden = d
@@ -101,6 +102,7 @@ fn json_round_trip_preserves_fields() {
     let e = d2.get(&id).unwrap();
     assert_eq!(*e.pinned.get(), Some(1));
     assert_eq!(e.note.get(), "备注");
+    assert_eq!(*e.weight_adjust.get(), -4);
     assert_eq!(*e.category.get(), Some(PresetCategory::Linux.id()));
     assert_eq!(e.total_freq(), 3);
     assert!(*d2.get(&hidden).unwrap().blocked.get());
@@ -150,4 +152,23 @@ fn rejects_wrong_json_format() {
 fn word_with_tab_rejected() {
     let p = io::parse(Format::Csv, "text,code\n\"a\tb\",ab\n", None).unwrap();
     assert_eq!(p.errors.len(), 1);
+}
+
+#[test]
+fn quoted_crlf_is_normalized() {
+    let input = "text,code,kind\r\n\"两行\r\n文本\",lh,phrase\r\n";
+    let p = io::parse(Format::Csv, input, None).unwrap();
+    assert!(p.errors.is_empty(), "{:?}", p.errors);
+    assert_eq!(p.items[0].text, "两行\n文本");
+}
+
+#[test]
+fn hash_prefixed_words_skip_tab_formats_but_survive_json() {
+    let mut d = dict();
+    d.add(EntryKind::Word, "jing hao", "#井号", EntrySource::User, 1)
+        .unwrap();
+    assert!(!io::export_txt(&d).contains("井号"));
+    assert!(!io::export_rime(&d, "x").contains("井号"));
+    let p = io::parse(Format::Json, &io::export_json(&d), None).unwrap();
+    assert_eq!(p.items[0].text, "#井号");
 }
