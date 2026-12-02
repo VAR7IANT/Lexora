@@ -59,7 +59,13 @@ func (e *LogEntry) decodeAction() error {
 }
 
 // SigningBytes 是规范化签名字节（见 docs/sync-protocol.md §5）。
+// 未解码的条目会先解码动作字段；动作无效时返回 nil。
 func (e *LogEntry) SigningBytes() []byte {
+	if e.addDevice == nil && e.revokeID == nil {
+		if e.decodeAction() != nil {
+			return nil
+		}
+	}
 	var b bytes.Buffer
 	b.WriteString("lexora/device-log/v1\x00")
 	b.Write(e.Account[:])
@@ -78,9 +84,11 @@ func (e *LogEntry) SigningBytes() []byte {
 	case e.revokeID != nil:
 		b.WriteByte(2)
 		b.Write(e.revokeID[:])
-	default:
+	case e.RecoveryPK != nil:
 		b.WriteByte(3)
 		b.Write(e.RecoveryPK[:])
+	default:
+		return nil
 	}
 	b.Write(e.Issuer[:])
 	_ = binary.Write(&b, binary.BigEndian, e.IssuedAt)
