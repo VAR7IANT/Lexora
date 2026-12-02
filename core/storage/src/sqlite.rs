@@ -20,6 +20,8 @@ const KEY_CHECK_PLAIN: &[u8] = b"lexora/key-check/v1";
 pub struct SqliteStore {
     conn: Connection,
     codec: Box<dyn RecordCodec>,
+    /// 打开时读到的密钥代数；`rekey` 每次加一。写入时比对，阻止持有旧密钥的连接继续写入。
+    key_gen: i64,
 }
 
 impl core::fmt::Debug for SqliteStore {
@@ -54,8 +56,13 @@ impl SqliteStore {
         conn.pragma_update(None, "secure_delete", "ON")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        let store = Self { conn, codec };
+        let mut store = Self {
+            conn,
+            codec,
+            key_gen: 0,
+        };
         store.migrate()?;
+        store.key_gen = Self::read_key_gen(&store.conn)?;
         Ok(store)
     }
 
@@ -135,6 +142,35 @@ impl SqliteStore {
         }
     }
 
+    fn read_key_gen(conn: &Connection) -> Result<i64, StorageError> {
+        let v: Option<String> = conn
+            .query_row("SELECT value FROM info WHERE key = 'key_gen'", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        match v {
+            Some(v) => v
+                .parse()
+                .map_err(|_| StorageError::Corrupt { kind: "info" }),
+            None => {
+                conn.execute("INSERT INTO info (key, value) VALUES ('key_gen', '0')", [])?;
+                Ok(0)
+            }
+        }
+    }
+
+    /// 在写事务内确认本连接的密钥仍是当前密钥。
+    fn ensure_current_key(
+        tx: &rusqlite::Transaction<'_>,
+        key_gen: i64,
+    ) -> Result<(), StorageError> {
+        if Self::read_key_gen(tx)? == key_gen {
+            Ok(())
+        } else {
+            Err(StorageError::StaleKey)
+        }
+    }
+
     fn put_key_check(
         tx: &rusqlite::Transaction<'_>,
         codec: &dyn RecordCodec,
@@ -151,8 +187,14 @@ impl SqliteStore {
     /// 更换编解码器或密钥：在一个事务中解密全部记录并用新编解码器重新加密，
     /// 同时更新编解码器标识与密钥校验标记。用于密钥轮换，以及把开发期的明文库
     /// 迁移为加密库。任一记录解密失败则整体回滚，旧数据不变。
+    /// 提交后执行 [`Self::compact`]；若其他连接仍在读取，返回
+    /// [`StorageError::CompactIncomplete`]——此时密钥已切换成功，关闭其他连接后再调用
+    /// `compact` 即可完成清理。其他仍持有旧密钥的连接之后写入会得到 [`StorageError::StaleKey`]。
     pub fn rekey(&mut self, new: Box<dyn RecordCodec>) -> Result<(), StorageError> {
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        Self::ensure_current_key(&tx, self.key_gen)?;
         let rows: Vec<RawRecord> = {
             let mut stmt = tx.prepare("SELECT kind, id, nonce, body FROM records")?;
             let it = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
@@ -176,18 +218,36 @@ impl SqliteStore {
             "UPDATE info SET value = ?1 WHERE key = 'codec'",
             params![new.id()],
         )?;
+        let next = self.key_gen + 1;
+        tx.execute(
+            "UPDATE info SET value = ?1 WHERE key = 'key_gen'",
+            params![next.to_string()],
+        )?;
         tx.commit()?;
         self.codec = new;
+        self.key_gen = next;
         self.compact()
     }
 
     /// 合并 WAL 并重建数据库文件，清除旧密文或旧明文在空闲页中的残留。
     pub fn compact(&self) -> Result<(), StorageError> {
-        self.conn
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        self.checkpoint()?;
         self.conn.execute_batch("VACUUM;")?;
-        self.conn
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        self.checkpoint()
+    }
+
+    /// `wal_checkpoint(TRUNCATE)` 在有其他读者时不会报 SQL 错误，而是返回 busy = 1，
+    /// 必须检查返回行，否则旧内容可能仍留在 WAL 或主文件中。
+    fn checkpoint(&self) -> Result<(), StorageError> {
+        let (busy, log, done): (i64, i64, i64) =
+            self.conn
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?;
+        // 内存数据库没有 WAL，返回 (0, -1, -1)。
+        if busy != 0 || (log >= 0 && done != log) {
+            return Err(StorageError::CompactIncomplete);
+        }
         Ok(())
     }
 
@@ -327,6 +387,7 @@ impl Store for SqliteStore {
             return Ok(());
         }
         let tx = self.conn.unchecked_transaction()?;
+        Self::ensure_current_key(&tx, self.key_gen)?;
         for e in &batch.entries {
             self.put(&tx, RecordKind::Entry, e.id.as_bytes(), e, entry_updated(e))?;
         }

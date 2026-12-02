@@ -11,6 +11,10 @@ pub enum StorageError {
     FutureSchema { found: i64, supported: i64 },
     #[error("本地数据密钥不正确，无法打开数据库")]
     WrongKey,
+    #[error("数据库密钥已被其他连接轮换，请重新打开")]
+    StaleKey,
+    #[error("清理未完成：仍有其他连接在读取数据库，旧数据可能残留，请关闭其他连接后重试")]
+    CompactIncomplete,
     #[error("记录编解码失败")]
     Codec,
     #[error("数据库使用编解码器 {found}，与当前配置 {expected} 不一致")]

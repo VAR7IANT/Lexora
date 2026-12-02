@@ -151,3 +151,49 @@ fn key_store_drives_codec_end_to_end() {
         .get(&id)
         .is_some());
 }
+
+#[test]
+fn stale_connection_cannot_write_after_rekey() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lexora.db");
+    let k1 = SecretKey::generate().unwrap();
+    let mut first = SqliteStore::open(&path, codec(&k1)).unwrap();
+    let mut second = SqliteStore::open(&path, codec(&k1)).unwrap();
+    sample(&mut first);
+    first.rekey(codec(&SecretKey::generate().unwrap())).unwrap();
+    let mut d = UserDictionary::new(dev());
+    d.add(EntryKind::Word, "x", "测试词乙", EntrySource::User, 2)
+        .unwrap();
+    assert!(matches!(
+        second.write(&d.take_batch()),
+        Err(StorageError::StaleKey)
+    ));
+    assert!(matches!(
+        second.rekey(codec(&k1)),
+        Err(StorageError::StaleKey)
+    ));
+}
+
+#[test]
+fn compact_reports_when_a_reader_blocks_cleanup() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lexora.db");
+    let mut s = SqliteStore::open(&path, Box::new(PlainCodec)).unwrap();
+    sample(&mut s);
+    // 另一个连接持有读事务，WAL 无法截断。
+    let reader = rusqlite::Connection::open(&path).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT COUNT(*) FROM records;")
+        .unwrap();
+    let k = SecretKey::generate().unwrap();
+    assert!(matches!(
+        s.rekey(codec(&k)),
+        Err(StorageError::CompactIncomplete)
+    ));
+    reader.execute_batch("COMMIT;").unwrap();
+    drop(reader);
+    s.compact().unwrap();
+    drop(s);
+    assert!(!file_contains(&path, "测试词甲"));
+    SqliteStore::open(&path, codec(&k)).unwrap();
+}

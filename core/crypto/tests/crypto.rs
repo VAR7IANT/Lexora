@@ -224,3 +224,36 @@ fn passphrase_file_store_persists_without_plaintext() {
     again.delete("local-root").unwrap();
     assert!(again.load("local-root").unwrap().is_none());
 }
+
+#[test]
+fn concurrent_root_initialization_yields_one_key() {
+    let mem = std::sync::Arc::new(MemoryKeyStore::new());
+    let dir = tempfile::tempdir().unwrap();
+    let file = std::sync::Arc::new(PassphraseFileStore::with_params(
+        dir.path(),
+        pass("测试口令-甲"),
+        FAST,
+    ));
+    for store in [
+        mem as std::sync::Arc<dyn KeyStore>,
+        file as std::sync::Arc<dyn KeyStore>,
+    ] {
+        let keys: Vec<_> = (0..8)
+            .map(|_| {
+                let s = store.clone();
+                std::thread::spawn(move || keystore::load_or_create_local_root(s.as_ref()).unwrap())
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .collect();
+        let persisted = store.load(keystore::LOCAL_ROOT).unwrap().unwrap();
+        assert!(keys.iter().all(|k| k.expose() == persisted.expose()));
+    }
+    // 不留下临时文件。
+    let names: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names.len(), 1, "{names:?}");
+}
