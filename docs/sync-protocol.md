@@ -118,13 +118,26 @@
 ## 7. 配对
 
 ### 7.1 已有设备授权新设备（推荐）
-1. 设备 A（已信任）调用 `POST /v1/pairing` 得到 `pairing_id` 与 **8 位配对码**（单次使用，10 分钟过期），并在屏幕上显示配对码和二维码。二维码内容：`lexora://pair?s=<服务器地址>&c=<配对码>&a=<account_id>&g=<设备日志头哈希>`。
-2. 新设备 B 生成自己的密钥，调用 `POST /v1/pairing/join {code, sign_pk, kx_pk}`（无需令牌，严格限速，配对码错误 5 次即作废）。
-3. A 轮询获取 B 的公钥，计算 **SAS**：`SAS = 前 6 位十进制(SHA-256("lexora/sas/v1" ‖ 日志头哈希 ‖ PK_A ‖ PK_B))`，两台设备同时显示，用户确认一致。
-4. A 追加签名的 `add` 日志条目，并把当前纪元密钥封装给 B，提交 `POST /v1/pairing/{id}/approve`。
-5. B 拉取设备日志（验证链和 g 参数）、自己的封装密钥、最新快照与后续增量。
 
-SAS 比对防止恶意服务器把自己的公钥替换进来（中间人）。
+配对的核心要求：恶意服务器不能把自己的**签名公钥或密钥协商公钥**替换进来。新设备的 `sign_pk` 与 `kx_pk` 必须都被认证，否则服务器可以只替换 `kx_pk`，骗取被封装的纪元密钥。
+
+**方式 A：扫描二维码（首选）**
+1. 设备 A（已信任）调用 `POST /v1/pairing` 得到 `pairing_id`，本地生成 32 字节随机**配对秘密** `ps`（只出现在二维码中，从不发给服务器）。二维码内容：`lexora://pair?s=<服务器地址>&p=<pairing_id>&k=<ps>&a=<account_id>&g=<设备日志头哈希>&sa=<sign_pk_A>&xa=<kx_pk_A>`。
+2. 新设备 B 扫码后生成自己的密钥，计算 `mac = HMAC-SHA256(HKDF(ps, info="lexora/pair-mac/v1"), T)`，其中 `T = "lexora/pair/v1" ‖ pairing_id ‖ g ‖ sign_pk_A ‖ kx_pk_A ‖ sign_pk_B ‖ kx_pk_B`，提交 `POST /v1/pairing/join {pairing_id, sign_pk_B, kx_pk_B, mac}`。
+3. A 取回 B 的公钥，用 `ps` 验证 `mac`；验证失败立即作废该配对。
+4. A 追加签名的 `add` 日志条目（同时写入 `sign_pk_B` 与 `kx_pk_B`），把当前纪元密钥封装给 `kx_pk_B`，提交 `POST /v1/pairing/{id}/approve`。
+5. B 拉取设备日志，验证链头与二维码中的 `g`、`sa`、`xa` 一致，再取封装密钥、最新快照与后续增量。
+
+**方式 B：手动输入配对码（无摄像头时）**
+
+8 位配对码只用于定位配对会话（单次使用、10 分钟过期、错误 5 次作废），熵太低，不能作为认证秘密。认证依靠**带承诺的 SAS**，防止服务器离线穷举出相同的短码：
+1. A 创建配对会话并显示配对码。
+2. B 生成密钥与 32 字节随机数 `n_B`，提交承诺 `C_B = SHA-256("lexora/pair-commit/v1" ‖ sign_pk_B ‖ kx_pk_B ‖ n_B)`。
+3. 服务器保存 `C_B` 后，A 才提交自己的 32 字节随机数 `n_A`、`sign_pk_A`、`kx_pk_A` 与日志头 `g`。
+4. A 的数据到达后，B 才公开 `sign_pk_B`、`kx_pk_B`、`n_B`；A 验证与 `C_B` 一致。
+5. 双方计算 `SAS = 前 6 位十进制(SHA-256("lexora/sas/v1" ‖ g ‖ sign_pk_A ‖ kx_pk_A ‖ sign_pk_B ‖ kx_pk_B ‖ n_A ‖ n_B))` 并同时显示，用户确认一致后 A 才签发日志条目并封装密钥。
+
+由于 B 在看到 `n_A` 之前已承诺自己的公钥，而 A 的 `n_A` 在看到 B 的公钥之前已确定，中间人无法同时控制两边的 SAS，伪造成功概率约为 10⁻⁶ 且每次失败都会被用户看到。服务器按上述顺序强制各步骤，任何一步缺失则拒绝后续请求。
 
 ### 7.2 通过恢复密钥加入
 新设备输入 RK → 派生 RWK → 下载恢复封装的纪元密钥。由于此时没有已信任设备签名，新设备需用恢复密钥派生的 **恢复签名密钥**（`Ed25519 种子 = HKDF(RK, "lexora/recovery-sign/v1")`，其公钥在创世时写入设备日志）签发自己的 `add` 条目。
@@ -171,7 +184,7 @@ SAS 比对防止恶意服务器把自己的公钥替换进来（中间人）。
 | POST | `/v1/envelopes` | 令牌 | 批量上传信封（服务器检查 `seq` 连续） |
 | GET | `/v1/envelopes?after=<cursor>&limit=` | 令牌 | 增量拉取，`cursor` 为服务器单调游标 |
 | GET | `/v1/snapshots/latest` | 令牌 | 最新快照信封 |
-| POST | `/v1/pairing` · `/v1/pairing/join` · `/v1/pairing/{id}` · `/v1/pairing/{id}/approve` | 见 §7 | 设备配对 |
+| POST | `/v1/pairing` · `/v1/pairing/join` · `/v1/pairing/{id}/commit` · `/v1/pairing/{id}/reveal` · `/v1/pairing/{id}` · `/v1/pairing/{id}/approve` | 见 §7 | 设备配对（二维码 MAC 方式与带承诺的 SAS 方式） |
 
 管理 API 使用独立监听地址/端口和独立管理员认证，只能看到元数据（设备、存储量、最后同步时间），看不到明文。
 
