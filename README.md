@@ -41,6 +41,7 @@ docs/          设计、部署、隐私、基准及进度文档
 | [docs/feasibility.md](docs/feasibility.md) | 可行性与主要技术风险 |
 | [docs/architecture.md](docs/architecture.md) | 总体架构、技术栈、平台支持矩阵 |
 | [docs/threat-model.md](docs/threat-model.md) | 威胁模型 |
+| [docs/security-model.md](docs/security-model.md) | 安全措施的实现与验证状态 |
 | [docs/dictionary-model.md](docs/dictionary-model.md) | 个人词库数据结构 |
 | [docs/sync-protocol.md](docs/sync-protocol.md) | 端到端加密同步协议 |
 | [docs/privacy.md](docs/privacy.md) | 隐私说明 |

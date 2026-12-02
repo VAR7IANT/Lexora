@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use lexora_dictionary::{Batch, Category, Entry, Hlc, Setting, Snapshot, Store};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{de::DeserializeOwned, Serialize};
 
 use crate::{RecordCodec, RecordKind, StorageError};
@@ -44,32 +44,31 @@ impl SqliteStore {
     }
 
     fn init(
-        conn: Connection,
+        mut conn: Connection,
         codec: Box<dyn RecordCodec>,
         wal: bool,
     ) -> Result<Self, StorageError> {
-        if wal {
-            conn.pragma_update(None, "journal_mode", "WAL")?;
-        }
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.pragma_update(None, "trusted_schema", "OFF")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         // 删除的内容用零覆盖，减少残留在空闲页中的旧数据。
         conn.pragma_update(None, "secure_delete", "ON")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
-        conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        let mut store = Self {
+        let key_gen = Self::migrate(&mut conn, codec.as_ref())?;
+        if wal {
+            conn.pragma_update(None, "journal_mode", "WAL")?;
+        }
+        Ok(Self {
             conn,
             codec,
-            key_gen: 0,
-        };
-        store.migrate()?;
-        store.key_gen = Self::read_key_gen(&store.conn)?;
-        Ok(store)
+            key_gen,
+        })
     }
 
-    fn migrate(&self) -> Result<(), StorageError> {
-        let version: i64 = self
-            .conn
-            .pragma_query_value(None, "user_version", |r| r.get(0))?;
+    /// 在一个 IMMEDIATE 事务中建表、校验编解码器与密钥，并返回当前密钥代数。
+    fn migrate(conn: &mut Connection, codec: &dyn RecordCodec) -> Result<i64, StorageError> {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
         if version > SCHEMA_VERSION {
             return Err(StorageError::FutureSchema {
                 found: version,
@@ -77,9 +76,8 @@ impl SqliteStore {
             });
         }
         if version == 0 {
-            self.conn.execute_batch(
-                "BEGIN;
-                 CREATE TABLE records (
+            tx.execute_batch(
+                "CREATE TABLE records (
                      kind TEXT NOT NULL,
                      id BLOB NOT NULL,
                      nonce BLOB NOT NULL,
@@ -87,26 +85,30 @@ impl SqliteStore {
                      updated_ms INTEGER NOT NULL,
                      PRIMARY KEY (kind, id)
                  ) WITHOUT ROWID;
-                 CREATE TABLE info (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-                 PRAGMA user_version = 1;
-                 COMMIT;",
+                 CREATE TABLE info (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
             )?;
-            self.conn.execute(
+            tx.execute(
                 "INSERT INTO info (key, value) VALUES ('codec', ?1)",
-                params![self.codec.id()],
+                params![codec.id()],
             )?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
-        let found: Option<String> = self
-            .conn
-            .query_row("SELECT value FROM info WHERE key = 'codec'", [], |r| {
-                r.get(0)
-            })
+        let matches: Option<bool> = tx
+            .query_row(
+                "SELECT value = ?1 FROM info WHERE key = 'codec'",
+                params![codec.id()],
+                |r| r.get(0),
+            )
             .optional()?;
-        match found {
-            Some(f) if f == self.codec.id() => self.verify_key(),
-            Some(f) => Err(StorageError::CodecMismatch {
-                found: f,
-                expected: self.codec.id(),
+        match matches {
+            Some(true) => {
+                Self::verify_key(&tx, codec)?;
+                let key_gen = Self::read_key_gen(&tx)?;
+                tx.commit()?;
+                Ok(key_gen)
+            }
+            Some(false) => Err(StorageError::CodecMismatch {
+                expected: codec.id(),
             }),
             None => Err(StorageError::Corrupt { kind: "info" }),
         }
@@ -114,9 +116,8 @@ impl SqliteStore {
 
     /// 校验密钥：数据库中保存一条用当前编解码器加密的固定标记，
     /// 密钥不对时在打开阶段就明确报错，而不是在读取记录时才失败。
-    fn verify_key(&self) -> Result<(), StorageError> {
-        let row = self
-            .conn
+    fn verify_key(tx: &Transaction<'_>, codec: &dyn RecordCodec) -> Result<(), StorageError> {
+        let row = tx
             .query_row(
                 "SELECT nonce, body FROM records WHERE kind = ?1 AND id = ?2",
                 params![RecordKind::Meta.as_str(), KEY_CHECK_ID],
@@ -125,20 +126,12 @@ impl SqliteStore {
             .optional()?;
         match row {
             Some((nonce, body)) => {
-                match self
-                    .codec
-                    .open(RecordKind::Meta, KEY_CHECK_ID, &nonce, &body)
-                {
+                match codec.open(RecordKind::Meta, KEY_CHECK_ID, &nonce, &body) {
                     Ok(p) if p == KEY_CHECK_PLAIN => Ok(()),
                     _ => Err(StorageError::WrongKey),
                 }
             }
-            None => {
-                let tx = self.conn.unchecked_transaction()?;
-                Self::put_key_check(&tx, self.codec.as_ref())?;
-                tx.commit()?;
-                Ok(())
-            }
+            None => Self::put_key_check(tx, codec),
         }
     }
 
@@ -160,10 +153,7 @@ impl SqliteStore {
     }
 
     /// 在写事务内确认本连接的密钥仍是当前密钥。
-    fn ensure_current_key(
-        tx: &rusqlite::Transaction<'_>,
-        key_gen: i64,
-    ) -> Result<(), StorageError> {
+    fn ensure_current_key(tx: &Transaction<'_>, key_gen: i64) -> Result<(), StorageError> {
         if Self::read_key_gen(tx)? == key_gen {
             Ok(())
         } else {
@@ -171,10 +161,7 @@ impl SqliteStore {
         }
     }
 
-    fn put_key_check(
-        tx: &rusqlite::Transaction<'_>,
-        codec: &dyn RecordCodec,
-    ) -> Result<(), StorageError> {
+    fn put_key_check(tx: &Transaction<'_>, codec: &dyn RecordCodec) -> Result<(), StorageError> {
         let (nonce, body) = codec.seal(RecordKind::Meta, KEY_CHECK_ID, KEY_CHECK_PLAIN)?;
         tx.execute(
             "INSERT INTO records (kind, id, nonce, body, updated_ms) VALUES (?1, ?2, ?3, ?4, 0)
@@ -193,7 +180,7 @@ impl SqliteStore {
     pub fn rekey(&mut self, new: Box<dyn RecordCodec>) -> Result<(), StorageError> {
         let tx = self
             .conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         Self::ensure_current_key(&tx, self.key_gen)?;
         let rows: Vec<RawRecord> = {
             let mut stmt = tx.prepare("SELECT kind, id, nonce, body FROM records")?;
@@ -251,10 +238,14 @@ impl SqliteStore {
         Ok(())
     }
 
-    fn load_kind<T: DeserializeOwned>(&self, kind: RecordKind) -> Result<Vec<T>, StorageError> {
-        let mut stmt = self
-            .conn
-            .prepare_cached("SELECT id, nonce, body FROM records WHERE kind = ?1 ORDER BY id")?;
+    fn load_kind<T: DeserializeOwned>(
+        &self,
+        tx: &Transaction<'_>,
+        kind: RecordKind,
+        valid: impl Fn(&[u8], &T) -> bool,
+    ) -> Result<Vec<T>, StorageError> {
+        let mut stmt =
+            tx.prepare_cached("SELECT id, nonce, body FROM records WHERE kind = ?1 ORDER BY id")?;
         let rows = stmt.query_map(params![kind.as_str()], |r| {
             Ok((
                 r.get::<_, Vec<u8>>(0)?,
@@ -266,18 +257,21 @@ impl SqliteStore {
         for row in rows {
             let (id, nonce, body) = row?;
             let plain = self.codec.open(kind, &id, &nonce, &body)?;
-            out.push(
-                serde_json::from_slice(&plain).map_err(|_| StorageError::Corrupt {
-                    kind: kind.as_str(),
-                })?,
-            );
+            let corrupt = || StorageError::Corrupt {
+                kind: kind.as_str(),
+            };
+            let record = serde_json::from_slice(&plain).map_err(|_| corrupt())?;
+            if !valid(&id, &record) {
+                return Err(corrupt());
+            }
+            out.push(record);
         }
         Ok(out)
     }
 
     fn put<T: Serialize>(
         &self,
-        tx: &rusqlite::Transaction<'_>,
+        tx: &Transaction<'_>,
         kind: RecordKind,
         id: &[u8],
         value: &T,
@@ -346,34 +340,33 @@ impl Store for SqliteStore {
     type Error = StorageError;
 
     fn load(&self) -> Result<Snapshot, StorageError> {
-        let entries: Vec<Entry> = self.load_kind(RecordKind::Entry)?;
-        // 拒绝 ID 与内容不一致的记录（数据损坏或被篡改）。
-        if entries
-            .iter()
-            .any(|e| Entry::compute_id(e.kind, &e.code, &e.text) != e.id)
-        {
-            return Err(StorageError::Corrupt { kind: "entry" });
-        }
-        let categories: Vec<Category> = self.load_kind(RecordKind::Category)?;
-        let settings: Vec<Setting> = self.load_kind(RecordKind::Setting)?;
-        let mut last_hlc = None;
-        let mut stmt = self
-            .conn
-            .prepare_cached("SELECT nonce, body FROM records WHERE kind = ?1 AND id = ?2")?;
-        let row = stmt
-            .query_row(params![RecordKind::Meta.as_str(), LAST_HLC_ID], |r| {
-                Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?))
-            })
+        let tx = self.conn.unchecked_transaction()?;
+        let entries = self.load_kind(&tx, RecordKind::Entry, |id, entry: &Entry| {
+            id == entry.id.as_bytes() && entry.validate_identity().is_ok()
+        })?;
+        let categories = self.load_kind(&tx, RecordKind::Category, |id, category: &Category| {
+            id == category.id.as_bytes()
+        })?;
+        let settings = self.load_kind(&tx, RecordKind::Setting, |id, setting: &Setting| {
+            id == setting.key.as_bytes()
+        })?;
+        let row = tx
+            .query_row(
+                "SELECT nonce, body FROM records WHERE kind = ?1 AND id = ?2",
+                params![RecordKind::Meta.as_str(), LAST_HLC_ID],
+                |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?)),
+            )
             .optional()?;
-        if let Some((nonce, body)) = row {
-            let plain = self
-                .codec
-                .open(RecordKind::Meta, LAST_HLC_ID, &nonce, &body)?;
-            last_hlc = Some(
+        let last_hlc = row
+            .map(|(nonce, body)| {
+                let plain = self
+                    .codec
+                    .open(RecordKind::Meta, LAST_HLC_ID, &nonce, &body)?;
                 serde_json::from_slice::<Hlc>(&plain)
-                    .map_err(|_| StorageError::Corrupt { kind: "meta" })?,
-            );
-        }
+                    .map_err(|_| StorageError::Corrupt { kind: "meta" })
+            })
+            .transpose()?;
+        tx.commit()?;
         Ok(Snapshot {
             entries,
             categories,

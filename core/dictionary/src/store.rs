@@ -33,6 +33,8 @@ pub struct Snapshot {
 }
 
 /// 个人数据存储。写入语义为“按 ID 覆盖为调用方给出的合并后状态”。
+/// 一个词库由一个写入方管理，取出的批次按顺序串行写入。
+/// 写入失败后应交回词库重新生成批次，避免旧状态覆盖新状态。
 pub trait Store {
     type Error: std::error::Error + Send + Sync + 'static;
 
