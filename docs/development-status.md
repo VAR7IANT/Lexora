@@ -15,11 +15,24 @@
 | 同步协议 | ✅ | `docs/sync-protocol.md` 草案 v1 |
 | 路线图与验收标准 | ✅ | `ROADMAP.md` |
 | ADR | ✅ | 0001–0006 |
-| Monorepo 与 CI | 🟡 | 目录与 CI 已建立；Rust/Go 代码在后续 PR 中加入 |
+| Monorepo 与 CI | ✅ | Rust workspace 已加入；Go 代码在模块 7 加入 |
 
-## Phase 1–5
+## 模块开发进度
 
-尚未开始，见 [ROADMAP.md](../ROADMAP.md)。
+按项目所有者确定的顺序逐个模块开发，每个模块独立 PR、独立测试。
+
+| # | 模块 | 状态 | 备注 |
+| --- | --- | --- | --- |
+| 1 | Rust 核心接口与数据结构 | ✅ | `core/dictionary`（词条、HLC、LWW、G-Counter、分类、设置、存储接口）与 `core/engine`（引擎 trait、候选词、输入上下文与隐私策略） |
+| 2 | 本地词库与 SQLite 持久化 | ⬜ | |
+| 3 | 拼音解析、候选排序、用户词频学习 | ⬜ | |
+| 4 | librime 引擎集成 | ⬜ | |
+| 5 | 本地词库加密与密钥管理 | ⬜ | |
+| 6 | 多端词库同步协议 | ⬜ | |
+| 7 | Go 自托管同步服务器 | ⬜ | |
+| 8 | Windows / macOS / Linux / Android / iOS 客户端适配 | ⬜ | 需要真实设备，验证状态将如实标注 |
+
+详细阶段规划见 [ROADMAP.md](../ROADMAP.md)。
 
 ## 需要项目所有者或真实环境才能完成的事项
 
