@@ -5,9 +5,13 @@
 
 mod error;
 
+mod hexser;
+
+pub mod devicelog;
 pub mod envelope;
 pub mod epoch;
 pub mod identity;
+pub mod recovery;
 
 pub use error::SyncError;
 pub use identity::{AccountId, DeviceId, DeviceIdentity, DevicePublic};
