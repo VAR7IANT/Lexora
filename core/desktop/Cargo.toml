@@ -1,0 +1,26 @@
+[package]
+name = "lexora-desktop"
+description = "Lexora desktop composition session and C ABI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+native = ["dep:lexora-dictionary", "dep:lexora-engine", "dep:lexora-rime", "lexora-rime/native"]
+
+[dependencies]
+lexora-dictionary = { workspace = true, optional = true }
+lexora-engine = { workspace = true, optional = true }
+lexora-rime = { path = "../rime", optional = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true
