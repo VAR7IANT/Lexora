@@ -6,7 +6,7 @@
 
 ## Phase 0：仓库接管与验收
 
-接管时默认分支 `main` 位于 `919efb0`。四个远端分支为 `main`、`phase0/foundation`、`core/m1-types`、`core/m2-storage`。PR #1、#2 已合并。PR #3 初次接管时开放，头提交为 `3bf264c`。
+接管时默认分支 `main` 位于 `919efb0`。四个远端分支为 `main`、`phase0/foundation`、`core/m1-types`、`core/m2-storage`。PR #1、#2 已合并。PR #3 初次接管时开放，原始头提交 `3bf264c` 后续合入 `05cf21b`。接管修复通过 [PR #5](https://github.com/VAR7IANT/Lexora/pull/5) 合入 `0b0c953`。
 
 Linux x86_64 上复现了 `919efb0` 的 30 项测试和 `3bf264c` 的 56 项测试。两者均通过格式、Clippy、Release 构建和凭据扫描。PR #3 原始头的 [CI](https://github.com/VAR7IANT/Lexora/actions/runs/46857539751) 还通过 Rust 依赖审计，Go 步骤因没有模块而跳过。复审修复了 SQLite 初始化原子性、跨表读取一致性、记录标识校验、错误脱敏和重复导入增加词频的问题。
 
@@ -29,14 +29,16 @@ Linux x86_64 上复现了 `919efb0` 的 30 项测试和 `3bf264c` 的 56 项测�
 | --- | --- | --- | --- |
 | 1 | Rust 核心接口与数据结构 | ✅ | `core/dictionary`（词条、HLC、LWW、G-Counter、分类、设置、存储接口）与 `core/engine`（引擎 trait、候选词、输入上下文与隐私策略） |
 | 2 | 本地词库与 SQLite 持久化 | ✅ | `UserDictionary`（内存索引、编辑、合并、批量写盘）、导入导出（TXT / CSV / JSON / Rime，含预览）、`core/storage`（SQLite WAL、`secure_delete`、架构版本、损坏检测）。**此阶段记录以明文编码**，加密编解码器在模块 5 加入 |
-| 3 | 拼音解析、候选排序、用户词频学习 | ⬜ | |
-| 4 | librime 引擎集成 | ⬜ | |
-| 5 | 本地词库加密与密钥管理 | ⬜ | |
-| 6 | 多端词库同步协议 | ⬜ | |
+| 3 | 拼音解析、候选排序、用户词频学习 | 🟡 | librime 全拼、隔音符及基础简拼已通过小词库原生测试。双拼、模糊音、纠错、个性化重排与学习入口待实现 |
+| 4 | librime 引擎集成 | 🟡 | Linux x86_64 验证了 librime 1.13.1、候选翻页、分段选词与离线基准。平台前端及发布包仍待验证 |
+| 5 | 本地词库加密与密钥管理 | 🟡 | [PR #4](https://github.com/VAR7IANT/Lexora/pull/4) 有独立实现，仍需与已合并的 SQLite 加固协调。平台密钥库待实现 |
+| 6 | 多端词库同步协议 | 🟡 | `core/m6-sync` 有独立开发代码，主线验收、联网代理和多设备互操作测试待完成 |
 | 7 | Go 自托管同步服务器 | ⬜ | |
 | 8 | Windows / macOS / Linux / Android / iOS 客户端适配 | ⬜ | 需要真实设备，验证状态将如实标注 |
 
 详细阶段规划见 [ROADMAP.md](../ROADMAP.md)。
+
+本轮在 Debian 13 上通过 61 项 Rust 单元与集成测试（包含原生 librime）。合成数据和本地 Luna Pinyin 数据的查询指标见 [基准记录](benchmark.md)。Windows、macOS 和移动端输入法尚未实机验收。
 
 ## 需要项目所有者或真实环境才能完成的事项
 

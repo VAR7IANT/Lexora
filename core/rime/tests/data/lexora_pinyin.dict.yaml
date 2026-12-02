@@ -1,0 +1,14 @@
+---
+name: lexora_pinyin
+version: "1"
+sort: by_weight
+columns: [text, code, weight]
+...
+你	ni	100
+呢	ni	20
+拟	ni	10
+好	hao	100
+你好	ni hao	300
+世	shi	100
+界	jie	100
+世界	shi jie	300

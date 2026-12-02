@@ -1,3 +1,5 @@
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 use lexora_dictionary::EntryId;
@@ -19,11 +21,12 @@ pub enum CandidateSource {
 }
 
 /// 一个候选词。
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Candidate {
     /// 上屏文本。
     pub text: String,
     /// 该候选消耗的输入长度（字节），用于部分上屏后继续组字。
+    /// `0` 表示后端通过原生会话管理选词，调用方应使用其选择接口。
     pub consumed: usize,
     /// 排序分数，越大越靠前；只在同一次查询内可比。
     pub score: f64,
@@ -32,6 +35,14 @@ pub struct Candidate {
     pub entry: Option<EntryId>,
     /// 候选窗口中的附注（如拼音、Unicode 码位）。
     pub comment: Option<String>,
+}
+
+impl fmt::Debug for Candidate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Candidate")
+            .field("source", &self.source)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Candidate {
@@ -53,9 +64,15 @@ impl Candidate {
 }
 
 /// 一次上屏。只在内存中传递给个性化层，是否学习由 [`crate::InputContext`] 决定。
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Commit {
     /// 被消耗的编码（规范化拼音或短语编码）。
     pub code: String,
     pub candidate: Candidate,
+}
+
+impl fmt::Debug for Commit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Commit").finish_non_exhaustive()
+    }
 }
