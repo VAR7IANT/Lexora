@@ -229,3 +229,37 @@ fn compact_reports_when_a_reader_blocks_cleanup() {
     assert!(!file_contains(&path, "测试词甲"));
     SqliteStore::open(&path, codec(&k)).unwrap();
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_system_keystore_reopens_and_rotates_encrypted_records() {
+    use lexora_crypto::DpapiKeyStore;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lexora.db");
+    let key_path = dir.path().join("keys");
+    let initial = DpapiKeyStore::new(&key_path);
+    let root = keystore::load_or_create_local_root(&initial).unwrap();
+    let old = keystore::records_key(&root).unwrap();
+    let mut database = SqliteStore::open(&path, codec(&old)).unwrap();
+    let id = sample(&mut database);
+
+    let root = SecretKey::generate().unwrap();
+    initial.store("rotation-key", &root).unwrap();
+    let new = keystore::records_key(&root).unwrap();
+    database.rekey(codec(&new)).unwrap();
+    drop(database);
+    assert!(matches!(
+        SqliteStore::open(&path, codec(&old)),
+        Err(StorageError::WrongKey)
+    ));
+    let reopened = DpapiKeyStore::new(&key_path);
+    let root = reopened.load("rotation-key").unwrap().unwrap();
+    let database = SqliteStore::open(&path, codec(&keystore::records_key(&root).unwrap())).unwrap();
+    assert!(database
+        .load()
+        .unwrap()
+        .entries
+        .iter()
+        .any(|entry| entry.id == id));
+}

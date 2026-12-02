@@ -374,6 +374,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "unicode-normalization",
+ "windows-sys",
  "zeroize",
 ]
 

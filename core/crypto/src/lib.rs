@@ -19,3 +19,8 @@ pub use key::{random_bytes, SecretKey, KEY_LEN};
 pub use keystore::{KeyStore, MemoryKeyStore, PassphraseFileStore};
 pub use passphrase::{KdfParams, Passphrase};
 pub use wrap::WrappedKey;
+
+#[cfg(windows)]
+mod dpapi;
+#[cfg(windows)]
+pub use dpapi::DpapiKeyStore;
