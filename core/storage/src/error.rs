@@ -9,6 +9,8 @@ pub enum StorageError {
     Corrupt { kind: &'static str },
     #[error("数据库架构版本 {found} 高于本程序支持的 {supported}，请升级 Lexora")]
     FutureSchema { found: i64, supported: i64 },
+    #[error("本地数据密钥不正确，无法打开数据库")]
+    WrongKey,
     #[error("记录编解码失败")]
     Codec,
     #[error("数据库使用编解码器 {found}，与当前配置 {expected} 不一致")]

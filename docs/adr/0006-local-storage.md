@@ -16,4 +16,4 @@
 
 ## 实现进度
 - 模块 2：`core/storage` 实现了表结构、WAL、`secure_delete`、架构版本检查与 `RecordCodec` 抽象；暂时只有用于开发与测试的明文编解码器 `PlainCodec`。
-- 模块 5：加入 XChaCha20-Poly1305 编解码器与系统安全存储中的 LK，正式客户端只允许使用加密编解码器。
+- 模块 5：加入 `XChaChaCodec`（XChaCha20-Poly1305，AAD = `kind ‖ 0 ‖ id`）。记录密钥 = HKDF(LK, info="lexora/local-records/v1")；LK 由 `KeyStore` 提供，无系统安全存储时用口令经 Argon2id 封装后写入 `local-root.lexkey`（Unix 权限 0600，原子写入）。数据库中保存一条加密的密钥校验标记，密钥错误在打开时即报 `WrongKey`。`rekey` 在单个事务中重新加密全部记录（失败整体回滚），随后 `VACUUM` 清除残留。正式客户端只允许使用加密编解码器；系统安全存储实现见模块 8。

@@ -27,7 +27,7 @@
 | 2 | 本地词库与 SQLite 持久化 | ✅ | `UserDictionary`（内存索引、编辑、合并、批量写盘）、导入导出（TXT / CSV / JSON / Rime，含预览）、`core/storage`（SQLite WAL、`secure_delete`、架构版本、损坏检测）。**此阶段记录以明文编码**，加密编解码器在模块 5 加入 |
 | 3 | 拼音解析、候选排序、用户词频学习 | ⬜ | |
 | 4 | librime 引擎集成 | ⬜ | |
-| 5 | 本地词库加密与密钥管理 | ⬜ | |
+| 5 | 本地词库加密与密钥管理 | ✅ | `lexora-crypto`：XChaCha20-Poly1305、HKDF-SHA256、Argon2id（均为 RustCrypto 实现）；密钥清零与不可打印；密钥封装（AAD 绑定版本、用途与 KDF 参数）；`KeyStore` 抽象 + 口令封装文件后备。`lexora-storage`：`XChaChaCodec`（AAD = kind‖id）、打开时密钥校验、`rekey` 密钥轮换与明文库迁移、`compact` 清除残留。系统安全存储（DPAPI / Keychain / Keystore / Secret Service）在模块 8 实现 |
 | 6 | 多端词库同步协议 | ⬜ | |
 | 7 | Go 自托管同步服务器 | ⬜ | |
 | 8 | Windows / macOS / Linux / Android / iOS 客户端适配 | ⬜ | 需要真实设备，验证状态将如实标注 |

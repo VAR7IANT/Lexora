@@ -10,6 +10,11 @@ use crate::{RecordCodec, RecordKind, StorageError};
 pub const SCHEMA_VERSION: i64 = 1;
 
 const LAST_HLC_ID: &[u8] = b"last_hlc";
+/// 原始记录行：`(kind, id, nonce, body)`。
+type RawRecord = (String, Vec<u8>, Vec<u8>, Vec<u8>);
+
+const KEY_CHECK_ID: &[u8] = b"key_check";
+const KEY_CHECK_PLAIN: &[u8] = b"lexora/key-check/v1";
 
 /// SQLite 实现的 [`Store`]。
 pub struct SqliteStore {
@@ -91,13 +96,99 @@ impl SqliteStore {
             })
             .optional()?;
         match found {
-            Some(f) if f == self.codec.id() => Ok(()),
+            Some(f) if f == self.codec.id() => self.verify_key(),
             Some(f) => Err(StorageError::CodecMismatch {
                 found: f,
                 expected: self.codec.id(),
             }),
             None => Err(StorageError::Corrupt { kind: "info" }),
         }
+    }
+
+    /// 校验密钥：数据库中保存一条用当前编解码器加密的固定标记，
+    /// 密钥不对时在打开阶段就明确报错，而不是在读取记录时才失败。
+    fn verify_key(&self) -> Result<(), StorageError> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT nonce, body FROM records WHERE kind = ?1 AND id = ?2",
+                params![RecordKind::Meta.as_str(), KEY_CHECK_ID],
+                |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?)),
+            )
+            .optional()?;
+        match row {
+            Some((nonce, body)) => {
+                match self
+                    .codec
+                    .open(RecordKind::Meta, KEY_CHECK_ID, &nonce, &body)
+                {
+                    Ok(p) if p == KEY_CHECK_PLAIN => Ok(()),
+                    _ => Err(StorageError::WrongKey),
+                }
+            }
+            None => {
+                let tx = self.conn.unchecked_transaction()?;
+                Self::put_key_check(&tx, self.codec.as_ref())?;
+                tx.commit()?;
+                Ok(())
+            }
+        }
+    }
+
+    fn put_key_check(
+        tx: &rusqlite::Transaction<'_>,
+        codec: &dyn RecordCodec,
+    ) -> Result<(), StorageError> {
+        let (nonce, body) = codec.seal(RecordKind::Meta, KEY_CHECK_ID, KEY_CHECK_PLAIN)?;
+        tx.execute(
+            "INSERT INTO records (kind, id, nonce, body, updated_ms) VALUES (?1, ?2, ?3, ?4, 0)
+             ON CONFLICT (kind, id) DO UPDATE SET nonce = excluded.nonce, body = excluded.body",
+            params![RecordKind::Meta.as_str(), KEY_CHECK_ID, nonce, body],
+        )?;
+        Ok(())
+    }
+
+    /// 更换编解码器或密钥：在一个事务中解密全部记录并用新编解码器重新加密，
+    /// 同时更新编解码器标识与密钥校验标记。用于密钥轮换，以及把开发期的明文库
+    /// 迁移为加密库。任一记录解密失败则整体回滚，旧数据不变。
+    pub fn rekey(&mut self, new: Box<dyn RecordCodec>) -> Result<(), StorageError> {
+        let tx = self.conn.transaction()?;
+        let rows: Vec<RawRecord> = {
+            let mut stmt = tx.prepare("SELECT kind, id, nonce, body FROM records")?;
+            let it = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+            it.collect::<Result<_, _>>()?
+        };
+        for (kind_s, id, nonce, body) in rows {
+            if id == KEY_CHECK_ID && kind_s == RecordKind::Meta.as_str() {
+                continue;
+            }
+            let kind =
+                RecordKind::parse(&kind_s).ok_or(StorageError::Corrupt { kind: "records" })?;
+            let plain = self.codec.open(kind, &id, &nonce, &body)?;
+            let (n2, b2) = new.seal(kind, &id, &plain)?;
+            tx.execute(
+                "UPDATE records SET nonce = ?1, body = ?2 WHERE kind = ?3 AND id = ?4",
+                params![n2, b2, kind_s, id],
+            )?;
+        }
+        Self::put_key_check(&tx, new.as_ref())?;
+        tx.execute(
+            "UPDATE info SET value = ?1 WHERE key = 'codec'",
+            params![new.id()],
+        )?;
+        tx.commit()?;
+        self.codec = new;
+        self.compact()
+    }
+
+    /// 合并 WAL 并重建数据库文件，清除旧密文或旧明文在空闲页中的残留。
+    pub fn compact(&self) -> Result<(), StorageError> {
+        self.conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        self.conn.execute_batch("VACUUM;")?;
+        self.conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        Ok(())
     }
 
     fn load_kind<T: DeserializeOwned>(&self, kind: RecordKind) -> Result<Vec<T>, StorageError> {

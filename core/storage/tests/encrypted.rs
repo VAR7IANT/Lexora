@@ -1,0 +1,153 @@
+//! 加密存储测试。密钥在运行时随机生成，词条为虚构数据。
+
+use lexora_crypto::keystore::{self, KeyStore};
+use lexora_crypto::{MemoryKeyStore, SecretKey};
+use lexora_dictionary::*;
+use lexora_storage::*;
+
+fn dev() -> DeviceId {
+    DeviceId::from_bytes([9; 16])
+}
+
+fn codec(k: &SecretKey) -> Box<dyn RecordCodec> {
+    Box::new(XChaChaCodec::new(k.clone()))
+}
+
+fn sample(store: &mut SqliteStore) -> EntryId {
+    let mut d = UserDictionary::new(dev());
+    let id = d
+        .add(
+            EntryKind::Word,
+            "ce shi ci",
+            "测试词甲",
+            EntrySource::User,
+            1_000,
+        )
+        .unwrap();
+    store.write(&d.take_batch()).unwrap();
+    id
+}
+
+fn file_contains(path: &std::path::Path, needle: &str) -> bool {
+    let mut bytes = std::fs::read(path).unwrap();
+    for ext in ["db-wal", "db-shm"] {
+        if let Ok(b) = std::fs::read(path.with_extension(ext)) {
+            bytes.extend(b);
+        }
+    }
+    bytes.windows(needle.len()).any(|w| w == needle.as_bytes())
+}
+
+#[test]
+fn encrypted_store_round_trips_and_hides_plaintext() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lexora.db");
+    let ks = MemoryKeyStore::new();
+    let key = keystore::records_key(&keystore::load_or_create_local_root(&ks).unwrap()).unwrap();
+    let id = {
+        let mut s = SqliteStore::open(&path, codec(&key)).unwrap();
+        sample(&mut s)
+    };
+    assert!(!file_contains(&path, "测试词甲"));
+    assert!(!file_contains(&path, "ce shi ci"));
+    let s = SqliteStore::open(&path, codec(&key)).unwrap();
+    let d = UserDictionary::from_snapshot(dev(), s.load().unwrap());
+    assert_eq!(d.get(&id).unwrap().text, "测试词甲");
+}
+
+#[test]
+fn wrong_key_or_codec_is_rejected_at_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lexora.db");
+    let key = SecretKey::generate().unwrap();
+    {
+        let mut s = SqliteStore::open(&path, codec(&key)).unwrap();
+        sample(&mut s);
+    }
+    let other = SecretKey::generate().unwrap();
+    assert!(matches!(
+        SqliteStore::open(&path, codec(&other)),
+        Err(StorageError::WrongKey)
+    ));
+    assert!(matches!(
+        SqliteStore::open(&path, Box::new(PlainCodec)),
+        Err(StorageError::CodecMismatch { .. })
+    ));
+}
+
+#[test]
+fn swapped_records_fail_authentication() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lexora.db");
+    let key = SecretKey::generate().unwrap();
+    {
+        let mut s = SqliteStore::open(&path, codec(&key)).unwrap();
+        let mut d = UserDictionary::new(dev());
+        d.add(EntryKind::Word, "a", "测试词甲", EntrySource::User, 1)
+            .unwrap();
+        d.add(EntryKind::Word, "b", "测试词乙", EntrySource::User, 2)
+            .unwrap();
+        s.write(&d.take_batch()).unwrap();
+    }
+    // 绕过本程序直接把一条记录的密文换成另一条的：AAD 绑定 ID，读取失败。
+    {
+        let c = rusqlite::Connection::open(&path).unwrap();
+        c.execute_batch(
+            "UPDATE records SET (nonce, body) = (
+                 SELECT nonce, body FROM records r2 WHERE r2.kind = 'entry' AND r2.id <> records.id LIMIT 1)
+             WHERE kind = 'entry' AND id = (SELECT MIN(id) FROM records WHERE kind = 'entry');",
+        )
+        .unwrap();
+    }
+    let s = SqliteStore::open(&path, codec(&key)).unwrap();
+    assert!(matches!(
+        s.load(),
+        Err(StorageError::Corrupt { kind: "entry" })
+    ));
+}
+
+#[test]
+fn rekey_rotates_and_migrates_plain_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lexora.db");
+    let id = {
+        let mut s = SqliteStore::open(&path, Box::new(PlainCodec)).unwrap();
+        sample(&mut s)
+    };
+    // 明文库确实包含词条，用来证明下面的检查有效。
+    assert!(file_contains(&path, "测试词甲"));
+    let k1 = SecretKey::generate().unwrap();
+    {
+        let mut s = SqliteStore::open(&path, Box::new(PlainCodec)).unwrap();
+        s.rekey(codec(&k1)).unwrap();
+    }
+    assert!(!file_contains(&path, "测试词甲"));
+    let k2 = SecretKey::generate().unwrap();
+    {
+        let mut s = SqliteStore::open(&path, codec(&k1)).unwrap();
+        s.rekey(codec(&k2)).unwrap();
+    }
+    assert!(matches!(
+        SqliteStore::open(&path, codec(&k1)),
+        Err(StorageError::WrongKey)
+    ));
+    let s = SqliteStore::open(&path, codec(&k2)).unwrap();
+    let d = UserDictionary::from_snapshot(dev(), s.load().unwrap());
+    assert_eq!(d.get(&id).unwrap().text, "测试词甲");
+}
+
+#[test]
+fn key_store_drives_codec_end_to_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lexora.db");
+    let ks = MemoryKeyStore::new();
+    let open = |ks: &dyn KeyStore| {
+        let root = keystore::load_or_create_local_root(ks).unwrap();
+        SqliteStore::open(&path, codec(&keystore::records_key(&root).unwrap())).unwrap()
+    };
+    let id = sample(&mut open(&ks));
+    let s = open(&ks);
+    assert!(UserDictionary::from_snapshot(dev(), s.load().unwrap())
+        .get(&id)
+        .is_some());
+}

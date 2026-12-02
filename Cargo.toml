@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "core/crypto",
     "core/dictionary",
     "core/engine",
     "core/storage",
@@ -15,6 +16,7 @@ repository = "https://github.com/VAR7IANT/lexora"
 publish = false
 
 [workspace.dependencies]
+lexora-crypto = { path = "core/crypto" }
 lexora-dictionary = { path = "core/dictionary" }
 lexora-engine = { path = "core/engine" }
 lexora-storage = { path = "core/storage" }
