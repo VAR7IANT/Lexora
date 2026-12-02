@@ -191,6 +191,10 @@ impl Replica {
             };
         }
         if h.seq > next {
+            // 快照覆盖了之前的历史：新设备可以直接从任意序号的快照开始（§8）。
+            if h.kind == EnvelopeKind::Snapshot {
+                return self.bootstrap(&env);
+            }
             let q = self.pending.entry(h.device).or_default();
             if let Some(old) = q.get(&h.seq) {
                 if old.hash() != env.hash() {
@@ -205,17 +209,111 @@ impl Replica {
             }
             return Ok(Vec::new());
         }
-        let mut out = vec![self.accept(&env, pos)?];
-        // 补齐后续缓存的信封。
-        while let Some(env) = self.take_pending(&h.device) {
-            let pos = self.state.seen.get(&h.device).copied();
+        let first = match self.accept(&env, pos) {
+            Ok(r) => r,
+            Err(SyncError::MissingEpochKey(e)) => {
+                // 保留信封，取得纪元密钥后用 resume() 继续。
+                self.pending.entry(h.device).or_default().insert(h.seq, env);
+                return Err(SyncError::MissingEpochKey(e));
+            }
+            Err(e) => return Err(e),
+        };
+        let mut out = vec![first];
+        // 补齐后续缓存的信封；缺纪元密钥时保留队列，见 missing_epochs()。
+        let _ = self.drain(&h.device, &mut out);
+        Ok(out)
+    }
+
+    /// 取得新的纪元密钥后，继续应用之前因缺密钥而停住的缓存信封。
+    pub fn resume(&mut self) -> Vec<Received> {
+        let devs: Vec<DeviceId> = self.pending.keys().copied().collect();
+        let mut out = Vec::new();
+        for d in devs {
+            let _ = self.drain(&d, &mut out);
+        }
+        out
+    }
+
+    /// 缓存队列中因缺少纪元密钥而无法继续的纪元号，调用方应取回对应封装密钥。
+    pub fn missing_epochs(&self) -> BTreeSet<u32> {
+        self.pending
+            .iter()
+            .filter_map(|(d, q)| {
+                let next = self.state.seen.get(d).map_or(1, |p| p.seq + 1);
+                q.get(&next).map(|e| e.header.epoch)
+            })
+            .filter(|e| !self.epochs.contains_key(e))
+            .collect()
+    }
+
+    /// 按序应用某设备的缓存信封。缺纪元密钥时把信封放回队列并停止；
+    /// 其他错误（链不连续、解密失败）说明该设备的缓存不可用，整体丢弃。
+    fn drain(&mut self, dev: &DeviceId, out: &mut Vec<Received>) -> Result<(), SyncError> {
+        while let Some(env) = self.take_pending(dev) {
+            let pos = self.state.seen.get(dev).copied();
             match self.accept(&env, pos) {
                 Ok(r) => out.push(r),
+                Err(SyncError::MissingEpochKey(e)) => {
+                    self.pending
+                        .entry(*dev)
+                        .or_default()
+                        .insert(env.header.seq, env);
+                    return Err(SyncError::MissingEpochKey(e));
+                }
                 Err(e) => {
-                    self.pending.remove(&h.device);
-                    return if out.is_empty() { Err(e) } else { Ok(out) };
+                    self.pending.remove(dev);
+                    return Err(e);
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// 从一份序号领先于本地的快照开始：快照经发送设备签名，其覆盖的版本向量
+    /// 成为本地各设备的链头，之后的增量按常规校验 prev_hash 接续。
+    fn bootstrap(&mut self, env: &Envelope) -> Result<Vec<Received>, SyncError> {
+        let h = &env.header;
+        let key = self
+            .epochs
+            .get(&h.epoch)
+            .ok_or(SyncError::MissingEpochKey(h.epoch))?;
+        let plain = zeroize::Zeroizing::new(env.open(key)?);
+        let payload = Payload::decode(&plain)?;
+        let Payload::Snapshot { covers, .. } = &payload else {
+            return Err(SyncError::Payload);
+        };
+        // 快照必须紧接在发送设备自己声明的上一位置之后。
+        match covers.iter().find(|(d, _)| *d == h.device) {
+            Some((_, p)) if p.seq + 1 == h.seq && p.hash == h.prev_hash => {}
+            _ => return Err(SyncError::ChainMismatch),
+        }
+        for (dev, p) in covers {
+            if *dev == h.device {
+                continue;
+            }
+            let known = self.log.device(dev).is_some();
+            match self.state.frozen.get(dev) {
+                Some(&f) if p.seq > f => continue,
+                None if !known => continue,
+                _ => {}
+            }
+            if self.state.seen.get(dev).is_none_or(|cur| cur.seq < p.seq) {
+                self.state.seen.insert(*dev, *p);
+            }
+        }
+        let from = h.device;
+        let seq = h.seq;
+        self.state.seen.insert(
+            from,
+            ChainPos {
+                seq,
+                hash: env.hash(),
+            },
+        );
+        let mut out = vec![Received { from, seq, payload }];
+        let devs: Vec<DeviceId> = self.pending.keys().copied().collect();
+        for d in devs {
+            let _ = self.drain(&d, &mut out);
         }
         Ok(out)
     }
@@ -275,7 +373,7 @@ impl Replica {
         })
     }
 
-    /// 尚有缺口（已缓存后续信封但缺少中间序号）的设备，调用方应重新拉取。
+    /// 尚有缓存信封未能应用的设备（缺中间序号或缺纪元密钥），调用方应重新拉取。
     pub fn gaps(&self) -> BTreeSet<DeviceId> {
         self.pending
             .iter()

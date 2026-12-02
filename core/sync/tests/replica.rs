@@ -372,3 +372,76 @@ fn snapshot_bootstraps_new_device_and_skips_sensitive_settings() {
     assert!(b.dict.setting("input.candidate_count").is_some());
     assert!(b.dict.setting("local.window_pos").is_none());
 }
+
+fn add_word(d: &mut Dev, code: &str, text: &str) {
+    d.dict
+        .add(EntryKind::Word, code, text, EntrySource::User, 10)
+        .unwrap();
+}
+
+#[test]
+fn new_device_bootstraps_from_later_snapshot() {
+    let mut w = world(3);
+    let [a, b, c] = &mut w.devs[..] else {
+        unreachable!()
+    };
+    // A 和 C 先产生若干增量，B 一条都没收到。
+    add_word(a, "jia yi", "测试甲一");
+    let _ = a.push();
+    add_word(a, "jia er", "测试甲二");
+    let a2 = a.push();
+    add_word(c, "bing yi", "测试丙一");
+    let c1 = c.push();
+    a.pull(&c1).unwrap();
+    let _ = a2;
+    // A 上传快照（序号 3），B 只从快照起步。
+    let snap = Payload::snapshot(&a.dict, &a.rep.state().seen);
+    let s = a.rep.seal(&snap).unwrap();
+    assert_eq!(b.pull(&s).unwrap(), 1);
+    for t in ["测试甲一", "测试甲二", "测试丙一"] {
+        assert!(b.dict.entries().any(|e| e.text == t), "{t}");
+    }
+    // 快照之后的增量按常规接续。
+    add_word(a, "jia san", "测试甲三");
+    let a4 = a.push();
+    add_word(c, "bing er", "测试丙二");
+    let c2 = c.push();
+    assert_eq!(b.pull(&a4).unwrap(), 1);
+    assert_eq!(b.pull(&c2).unwrap(), 1);
+    assert!(b.rep.gaps().is_empty());
+    assert!(b.dict.entries().any(|e| e.text == "测试丙二"));
+    // 快照已覆盖的旧增量是重复，不再应用。
+    assert_eq!(b.pull(&c1).unwrap(), 0);
+}
+
+#[test]
+fn queued_envelope_waits_for_missing_epoch_key() {
+    let mut w = world(2);
+    let acc = w.acc;
+    let [a, b] = &mut w.devs[..] else {
+        unreachable!()
+    };
+    add_word(a, "ji yuan", "测试纪元一");
+    let e1 = a.push();
+    let (_k1, wrapped) = a.rep.rotate().unwrap();
+    add_word(a, "ji yuan er", "测试纪元二");
+    let e2 = a.push();
+    // 新纪元的 seq 2 先到并缓存，随后 seq 1 到达。
+    assert_eq!(b.pull(&e2).unwrap(), 0);
+    assert_eq!(b.pull(&e1).unwrap(), 1);
+    assert_eq!(b.rep.missing_epochs(), [1].into_iter().collect());
+    assert!(!b.rep.gaps().is_empty(), "缓存的信封必须保留");
+    let blob = &wrapped
+        .iter()
+        .find(|(id, _)| *id == b.rep.device_id())
+        .unwrap()
+        .1;
+    let k1 = EpochKey::unwrap_for_device(acc, 1, &b.ident(), blob).unwrap();
+    b.rep.add_epoch_key(k1);
+    let got = b.rep.resume();
+    assert_eq!(got.len(), 1);
+    got[0].payload.apply(&mut b.dict, 50_000).unwrap();
+    assert!(b.dict.entries().any(|e| e.text == "测试纪元二"));
+    assert!(b.rep.missing_epochs().is_empty());
+    assert!(b.rep.gaps().is_empty());
+}
