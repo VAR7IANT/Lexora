@@ -220,3 +220,40 @@ fn tampered_entry_id_is_rejected() {
         StorageError::Corrupt { kind: "entry" }
     ));
 }
+
+#[test]
+fn storage_keys_must_agree_with_record_payloads() {
+    let dir = tempfile::tempdir().unwrap();
+    for kind in ["entry", "category", "setting"] {
+        let path = dir.path().join(kind);
+        let mut store = open(&path);
+        let mut d = UserDictionary::new(dev());
+        d.add(EntryKind::Word, "ce shi", "测试", EntrySource::User, 1)
+            .unwrap();
+        d.upsert_category(PresetCategory::Computing.id(), "计算机", 2);
+        d.set_setting("input.candidate_count", &serde_json::json!(7), 3);
+        store.write(&d.take_batch()).unwrap();
+
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute("UPDATE records SET id = x'ff' WHERE kind = ?1", [kind])
+            .unwrap();
+        assert!(matches!(
+            store.load(),
+            Err(StorageError::Corrupt { kind: found }) if found == kind
+        ));
+    }
+}
+
+#[test]
+fn codec_id_from_disk_is_never_echoed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lexora.db");
+    drop(open(&path));
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let data = "用于模拟敏感信息的文本";
+    conn.execute("UPDATE info SET value = ?1 WHERE key = 'codec'", [data])
+        .unwrap();
+    let error = SqliteStore::open(&path, Box::new(PlainCodec)).unwrap_err();
+    assert!(matches!(error, StorageError::CodecMismatch { .. }));
+    assert!(!format!("{error} {error:?}").contains(data));
+}

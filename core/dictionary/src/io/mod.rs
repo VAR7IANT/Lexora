@@ -9,9 +9,7 @@ mod rime;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    normalize_code, normalize_text, Entry, EntryId, EntryKind, EntrySource, UserDictionary,
-};
+use crate::{normalize_code, Entry, EntryId, EntryKind, EntrySource, UserDictionary};
 
 pub use export::{export_csv, export_json, export_rime, export_txt};
 
@@ -153,7 +151,7 @@ pub fn parse(
                 continue;
             }
         };
-        let text = match normalize_text(&row.text) {
+        let text = match Entry::normalize_entry_text(row.kind, &row.text) {
             Ok(t) => t,
             Err(e) => {
                 preview.errors.push(ImportIssue {
@@ -163,13 +161,6 @@ pub fn parse(
                 continue;
             }
         };
-        if row.kind == EntryKind::Word && text.contains(['\n', '\t']) {
-            preview.errors.push(ImportIssue {
-                line: row.line,
-                reason: "普通词不能包含换行或制表符".into(),
-            });
-            continue;
-        }
         let item = ImportItem {
             line: row.line,
             kind: row.kind,
@@ -200,7 +191,8 @@ pub fn parse(
     Ok(preview)
 }
 
-/// 把预览中的条目写入词库。分类按名称匹配，不存在则新建。返回新增数量。
+/// 把预览中的条目写入词库。分类按名称匹配，不存在则新建。
+/// 已存在的有效词条保持原样。返回新增或恢复的词条数。
 pub fn apply(
     preview: &ImportPreview,
     dict: &mut UserDictionary,
@@ -213,13 +205,13 @@ pub fn apply(
         .map(|c| (c.name.get().clone(), c.id))
         .collect();
     for item in &preview.items {
-        let id = dict.add(
-            item.kind,
-            &item.code,
-            &item.text,
-            EntrySource::Import,
-            wall_ms,
-        )?;
+        let code = normalize_code(item.kind, &item.code)?;
+        let text = Entry::normalize_entry_text(item.kind, &item.text)?;
+        let id = Entry::compute_id(item.kind, &code, &text);
+        if dict.get(&id).is_some_and(Entry::is_live) {
+            continue;
+        }
+        let id = dict.add(item.kind, &code, &text, EntrySource::Import, wall_ms)?;
         if let Some(name) = item
             .category
             .as_deref()

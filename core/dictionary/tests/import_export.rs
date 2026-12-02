@@ -39,6 +39,22 @@ fn apply_adds_entries_with_categories_and_capped_weight() {
 }
 
 #[test]
+fn applying_a_preview_twice_preserves_frequency_and_local_edits() {
+    let mut d = dict();
+    let p = io::parse(Format::Txt, "测试\tce shi\t30\n", None).unwrap();
+    let id = p.items[0].id();
+    assert_eq!(io::apply(&p, &mut d, 1).unwrap(), 1);
+    d.set_weight_adjust(&id, -5, 2).unwrap();
+    d.take_batch();
+
+    assert_eq!(io::apply(&p, &mut d, 3).unwrap(), 0);
+    let entry = d.get(&id).unwrap();
+    assert_eq!(entry.total_freq(), 30);
+    assert_eq!(*entry.weight_adjust.get(), -5);
+    assert!(!d.has_pending());
+}
+
+#[test]
 fn csv_quotes_and_errors() {
     let p = io::parse(Format::Csv, "code,text\n\"a\"\"b\",x\n", None).unwrap();
     assert_eq!(p.errors.len(), 1, "编码含引号应报错");
