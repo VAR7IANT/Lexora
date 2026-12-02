@@ -24,7 +24,7 @@
 | # | 模块 | 状态 | 备注 |
 | --- | --- | --- | --- |
 | 1 | Rust 核心接口与数据结构 | ✅ | `core/dictionary`（词条、HLC、LWW、G-Counter、分类、设置、存储接口）与 `core/engine`（引擎 trait、候选词、输入上下文与隐私策略） |
-| 2 | 本地词库与 SQLite 持久化 | ⬜ | |
+| 2 | 本地词库与 SQLite 持久化 | ✅ | `UserDictionary`（内存索引、编辑、合并、批量写盘）、导入导出（TXT / CSV / JSON / Rime，含预览）、`core/storage`（SQLite WAL、`secure_delete`、架构版本、损坏检测）。**此阶段记录以明文编码**，加密编解码器在模块 5 加入 |
 | 3 | 拼音解析、候选排序、用户词频学习 | ⬜ | |
 | 4 | librime 引擎集成 | ⬜ | |
 | 5 | 本地词库加密与密钥管理 | ⬜ | |

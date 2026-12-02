@@ -111,6 +111,9 @@ impl Entry {
     ) -> Result<Self, DictError> {
         let code = normalize_code(kind, code)?;
         let text = normalize_text(text)?;
+        if kind == EntryKind::Word && text.contains(['\n', '\t']) {
+            return Err(DictError::BadText);
+        }
         Ok(Self {
             id: Self::compute_id(kind, &code, &text),
             kind,

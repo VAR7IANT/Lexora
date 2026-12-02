@@ -1,0 +1,22 @@
+[package]
+name = "lexora-storage"
+description = "Lexora 本地个人数据持久化：SQLite（WAL）+ 可替换的记录编解码层"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+lexora-dictionary.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+rusqlite = { version = "0.43", features = ["bundled"] }
+
+[dev-dependencies]
+tempfile = "3"
