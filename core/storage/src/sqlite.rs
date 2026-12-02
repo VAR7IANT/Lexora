@@ -4,7 +4,7 @@ use lexora_dictionary::{Batch, Category, Entry, Hlc, Setting, Snapshot, Store};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{de::DeserializeOwned, Serialize};
 
-use crate::{RecordCodec, RecordKind, StorageError};
+use crate::{RecordCodec, RecordKind, StorageError, XChaChaCodec};
 
 /// 当前数据库架构版本（`PRAGMA user_version`）。
 pub const SCHEMA_VERSION: i64 = 1;
@@ -102,8 +102,19 @@ impl SqliteStore {
             .optional()?;
         match matches {
             Some(true) => {
-                Self::verify_key(&tx, codec)?;
-                let key_gen = Self::read_key_gen(&tx)?;
+                let generation = Self::read_key_gen(&tx)?;
+                // Older development databases predate the key check. Existing
+                // XChaCha databases always require their authenticated marker.
+                let initialize_check =
+                    version == 0 || (generation.is_none() && codec.id() != XChaChaCodec::ID);
+                Self::verify_key(&tx, codec, initialize_check)?;
+                let key_gen = match generation {
+                    Some(found) => found,
+                    None => {
+                        tx.execute("INSERT INTO info (key, value) VALUES ('key_gen', '0')", [])?;
+                        0
+                    }
+                };
                 tx.commit()?;
                 Ok(key_gen)
             }
@@ -116,7 +127,11 @@ impl SqliteStore {
 
     /// 校验密钥：数据库中保存一条用当前编解码器加密的固定标记，
     /// 密钥不对时在打开阶段就明确报错，而不是在读取记录时才失败。
-    fn verify_key(tx: &Transaction<'_>, codec: &dyn RecordCodec) -> Result<(), StorageError> {
+    fn verify_key(
+        tx: &Transaction<'_>,
+        codec: &dyn RecordCodec,
+        initialize: bool,
+    ) -> Result<(), StorageError> {
         let row = tx
             .query_row(
                 "SELECT nonce, body FROM records WHERE kind = ?1 AND id = ?2",
@@ -131,34 +146,38 @@ impl SqliteStore {
                     _ => Err(StorageError::WrongKey),
                 }
             }
-            None => Self::put_key_check(tx, codec),
+            None if initialize => Self::put_key_check(tx, codec),
+            None => Err(StorageError::Corrupt { kind: "meta" }),
         }
     }
 
-    fn read_key_gen(conn: &Connection) -> Result<i64, StorageError> {
-        let v: Option<String> = conn
+    fn read_key_gen(tx: &Transaction<'_>) -> Result<Option<i64>, StorageError> {
+        let value: Option<String> = tx
             .query_row("SELECT value FROM info WHERE key = 'key_gen'", [], |r| {
                 r.get(0)
             })
             .optional()?;
-        match v {
-            Some(v) => v
-                .parse()
-                .map_err(|_| StorageError::Corrupt { kind: "info" }),
-            None => {
-                conn.execute("INSERT INTO info (key, value) VALUES ('key_gen', '0')", [])?;
-                Ok(0)
-            }
-        }
+        value
+            .map(|value| {
+                value
+                    .parse::<i64>()
+                    .ok()
+                    .filter(|generation| *generation >= 0)
+                    .ok_or(StorageError::Corrupt { kind: "info" })
+            })
+            .transpose()
     }
 
-    /// 在写事务内确认本连接的密钥仍是当前密钥。
-    fn ensure_current_key(tx: &Transaction<'_>, key_gen: i64) -> Result<(), StorageError> {
-        if Self::read_key_gen(tx)? == key_gen {
-            Ok(())
-        } else {
-            Err(StorageError::StaleKey)
+    /// 在事务内确认本连接的密钥仍是当前密钥。
+    fn ensure_current_key(
+        tx: &Transaction<'_>,
+        key_gen: i64,
+        codec: &dyn RecordCodec,
+    ) -> Result<(), StorageError> {
+        if Self::read_key_gen(tx)? != Some(key_gen) {
+            return Err(StorageError::StaleKey);
         }
+        Self::verify_key(tx, codec, false)
     }
 
     fn put_key_check(tx: &Transaction<'_>, codec: &dyn RecordCodec) -> Result<(), StorageError> {
@@ -174,14 +193,18 @@ impl SqliteStore {
     /// 更换编解码器或密钥：在一个事务中解密全部记录并用新编解码器重新加密，
     /// 同时更新编解码器标识与密钥校验标记。用于密钥轮换，以及把开发期的明文库
     /// 迁移为加密库。任一记录解密失败则整体回滚，旧数据不变。
-    /// 提交后执行 [`Self::compact`]；若其他连接仍在读取，返回
+    /// 提交后执行 [`Self::compact`]；如果清理失败，返回
     /// [`StorageError::CompactIncomplete`]——此时密钥已切换成功，关闭其他连接后再调用
     /// `compact` 即可完成清理。其他仍持有旧密钥的连接之后写入会得到 [`StorageError::StaleKey`]。
     pub fn rekey(&mut self, new: Box<dyn RecordCodec>) -> Result<(), StorageError> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        Self::ensure_current_key(&tx, self.key_gen)?;
+        Self::ensure_current_key(&tx, self.key_gen, self.codec.as_ref())?;
+        let next = self
+            .key_gen
+            .checked_add(1)
+            .ok_or(StorageError::Corrupt { kind: "info" })?;
         let rows: Vec<RawRecord> = {
             let mut stmt = tx.prepare("SELECT kind, id, nonce, body FROM records")?;
             let it = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
@@ -205,7 +228,6 @@ impl SqliteStore {
             "UPDATE info SET value = ?1 WHERE key = 'codec'",
             params![new.id()],
         )?;
-        let next = self.key_gen + 1;
         tx.execute(
             "UPDATE info SET value = ?1 WHERE key = 'key_gen'",
             params![next.to_string()],
@@ -213,7 +235,7 @@ impl SqliteStore {
         tx.commit()?;
         self.codec = new;
         self.key_gen = next;
-        self.compact()
+        self.compact().map_err(|_| StorageError::CompactIncomplete)
     }
 
     /// 合并 WAL 并重建数据库文件，清除旧密文或旧明文在空闲页中的残留。
@@ -300,7 +322,10 @@ impl SqliteStore {
 
     /// 物理删除记录（墓碑回收后使用）。
     pub fn purge(&mut self, kind: RecordKind, ids: &[&[u8]]) -> Result<(), StorageError> {
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::ensure_current_key(&tx, self.key_gen, self.codec.as_ref())?;
         for id in ids {
             tx.execute(
                 "DELETE FROM records WHERE kind = ?1 AND id = ?2",
@@ -341,6 +366,7 @@ impl Store for SqliteStore {
 
     fn load(&self) -> Result<Snapshot, StorageError> {
         let tx = self.conn.unchecked_transaction()?;
+        Self::ensure_current_key(&tx, self.key_gen, self.codec.as_ref())?;
         let entries = self.load_kind(&tx, RecordKind::Entry, |id, entry: &Entry| {
             id == entry.id.as_bytes() && entry.validate_identity().is_ok()
         })?;
@@ -380,7 +406,7 @@ impl Store for SqliteStore {
             return Ok(());
         }
         let tx = self.conn.unchecked_transaction()?;
-        Self::ensure_current_key(&tx, self.key_gen)?;
+        Self::ensure_current_key(&tx, self.key_gen, self.codec.as_ref())?;
         for e in &batch.entries {
             self.put(&tx, RecordKind::Entry, e.id.as_bytes(), e, entry_updated(e))?;
         }

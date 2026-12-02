@@ -76,6 +76,33 @@ fn wrong_key_or_codec_is_rejected_at_open() {
 }
 
 #[test]
+fn missing_key_check_does_not_reinitialize_an_encrypted_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lexora.db");
+    let key = SecretKey::generate().unwrap();
+    let mut store = SqliteStore::open(&path, codec(&key)).unwrap();
+    sample(&mut store);
+
+    let database = rusqlite::Connection::open(&path).unwrap();
+    database
+        .execute(
+            "DELETE FROM records WHERE kind = 'meta' AND id = ?1",
+            [b"key_check"],
+        )
+        .unwrap();
+    assert!(matches!(
+        store.load(),
+        Err(StorageError::Corrupt { kind: "meta" })
+    ));
+    for candidate in [&key, &SecretKey::generate().unwrap()] {
+        assert!(matches!(
+            SqliteStore::open(&path, codec(candidate)),
+            Err(StorageError::Corrupt { kind: "meta" })
+        ));
+    }
+}
+
+#[test]
 fn swapped_records_fail_authentication() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("lexora.db");
@@ -159,7 +186,7 @@ fn stale_connection_cannot_write_after_rekey() {
     let k1 = SecretKey::generate().unwrap();
     let mut first = SqliteStore::open(&path, codec(&k1)).unwrap();
     let mut second = SqliteStore::open(&path, codec(&k1)).unwrap();
-    sample(&mut first);
+    let id = sample(&mut first);
     first.rekey(codec(&SecretKey::generate().unwrap())).unwrap();
     let mut d = UserDictionary::new(dev());
     d.add(EntryKind::Word, "x", "测试词乙", EntrySource::User, 2)
@@ -170,6 +197,11 @@ fn stale_connection_cannot_write_after_rekey() {
     ));
     assert!(matches!(
         second.rekey(codec(&k1)),
+        Err(StorageError::StaleKey)
+    ));
+    assert!(matches!(second.load(), Err(StorageError::StaleKey)));
+    assert!(matches!(
+        second.purge(RecordKind::Entry, &[id.as_bytes()]),
         Err(StorageError::StaleKey)
     ));
 }

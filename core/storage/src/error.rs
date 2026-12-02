@@ -13,7 +13,7 @@ pub enum StorageError {
     WrongKey,
     #[error("数据库密钥已被其他连接轮换，请重新打开")]
     StaleKey,
-    #[error("清理未完成：仍有其他连接在读取数据库，旧数据可能残留，请关闭其他连接后重试")]
+    #[error("数据库清理未完成，旧数据可能残留，请关闭其他连接后重试清理")]
     CompactIncomplete,
     #[error("记录编解码失败")]
     Codec,
