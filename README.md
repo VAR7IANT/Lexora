@@ -55,9 +55,9 @@ docs/          设计、部署、隐私、基准及进度文档
 
 ```bash
 cargo test --workspace        # Rust 核心
-cd server && go test ./...    # 同步服务器
 ```
 
+离线原生引擎和基准命令见 [librime 开发说明](core/rime/README.md)。
 各平台前端的构建方式见对应 `clients/<平台>/README.md`。
 
 ## 许可证

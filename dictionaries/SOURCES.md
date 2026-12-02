@@ -4,7 +4,9 @@
 
 | 词库 | 来源 | 许可证 | 再分发条件 | 状态 |
 | --- | --- | --- | --- | --- |
-| `tests/` 下的测试词库 | Lexora 贡献者手工编写的少量常见词 | MIT OR Apache-2.0 | 无 | 仅用于测试 |
+| `core/rime/tests/data/` 测试词库 | Lexora 贡献者手工编写的少量常见词 | MIT OR Apache-2.0 | 无 | 仅用于测试 |
+| Luna Pinyin | Debian `rime-data-luna-pinyin`，上游 rime/rime-luna-pinyin | LGPL-3 | 保留来源与版权声明，分发前复核源数据义务 | 仅本地基准 |
+| Rime Essay | Debian `rime-essay`，上游 rime/rime-essay | LGPL-3 | 保留来源与版权声明，分发前复核源数据义务 | 仅本地基准 |
 
 ## 规则
 

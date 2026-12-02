@@ -51,3 +51,27 @@
 ## 4. 结果记录
 
 （暂无。）
+
+## 2026-12-02 原生组字快速基准
+
+Debian 13 x86_64、Intel Xeon Platinum 8573C、Rust 1.100.1 Release、librime 1.13.1。使用 [6 条固定测试输入](../benchmarks/quality/rime-smoke.tsv)，每条执行 100 次已预热的查询。峰值 RSS 为基准子进程的 Linux `wait4` 结果。
+
+| 字典资源 | Top-1 | Top-5 | P50 查询延迟 | P95 查询延迟 | 峰值 RSS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 仓库合成字典 | 6/6 | 6/6 | 0.004 ms | 0.005 ms | 8,448 KiB |
+| Debian Luna Pinyin + Rime Essay 本地构建 | 5/6 | 6/6 | 0.009 ms | 0.056 ms | 10,636 KiB |
+
+按 [引擎说明](../core/rime/README.md) 复现合成数据。第二次测试使用 Debian `rime-data-luna-pinyin`（`781ba52`）和 `rime-essay`（`573bbeb`），将 `luna_pinyin.dict.yaml` 和 `essay.txt` 加到构建资源，并使用如下字典头替换合成字典。外部数据未随项目分发。
+
+```yaml
+---
+name: lexora_pinyin
+version: "1"
+sort: by_weight
+use_preset_vocabulary: true
+import_tables:
+  - luna_pinyin
+...
+```
+
+该基准衡量组字查询和基准进程的内存。完整键盘事件、客户端空闲内存、真实场景命中率及微软拼音对照待测。
