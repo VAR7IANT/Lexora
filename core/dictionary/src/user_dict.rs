@@ -264,8 +264,8 @@ impl UserDictionary {
             .filter(|e| e.is_candidate() && self.category_active(e))
             .collect();
         out.sort_by(|a, b| {
-            let pa = a.pinned.get().unwrap_or(u16::MAX);
-            let pb = b.pinned.get().unwrap_or(u16::MAX);
+            let pa = (a.pinned.get().is_none(), *a.pinned.get());
+            let pb = (b.pinned.get().is_none(), *b.pinned.get());
             pa.cmp(&pb)
                 .then(b.weight_adjust.get().cmp(a.weight_adjust.get()))
                 .then(b.total_freq().cmp(&a.total_freq()))
@@ -329,15 +329,13 @@ impl UserDictionary {
             Some(id) => self
                 .categories
                 .get(id)
-                .map_or(true, |c| *c.deleted.get() || *c.enabled.get()),
+                .is_none_or(|c| *c.deleted.get() || *c.enabled.get()),
         }
     }
 
     /// 合并远端词条状态（同步）。观察远端时间戳以保持本地时钟单调。
     pub fn merge_entry(&mut self, remote: &Entry, wall_ms: u64) -> Result<(), DictError> {
-        if Entry::compute_id(remote.kind, &remote.code, &remote.text) != remote.id {
-            return Err(DictError::IdMismatch);
-        }
+        remote.validate_identity()?;
         self.observe(remote_max_ts(remote), wall_ms)?;
         match self.entries.get_mut(&remote.id) {
             Some(local) => local.merge(remote)?,
