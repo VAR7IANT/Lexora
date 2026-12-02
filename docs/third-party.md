@@ -10,5 +10,6 @@
 | ed25519-dalek、x25519-dalek（curve25519-dalek 5） | 设备签名与密钥协商 | BSD-3-Clause | Rust crate |
 | hmac | 配对 MAC | Apache-2.0 OR MIT | Rust crate |
 | zeroize | 密钥清零 | Apache-2.0 OR MIT | Rust crate |
+| modernc.org/sqlite | 同步服务器存储（纯 Go SQLite） | BSD-3-Clause | Go 模块 |
 
 Rust 与 Go 依赖的完整许可证清单由 `cargo deny check licenses` 与 `go-licenses`（计划）生成。发布时附带 SBOM（CycloneDX）。
