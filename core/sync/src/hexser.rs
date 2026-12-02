@@ -13,7 +13,11 @@ pub fn ser<S: Serializer, const N: usize>(b: &[u8; N], s: S) -> Result<S::Ok, S:
 pub fn de<'de, D: Deserializer<'de>, const N: usize>(d: D) -> Result<[u8; N], D::Error> {
     let s = String::deserialize(d)?;
     let bad = || serde::de::Error::custom("十六进制格式错误");
-    if s.len() != N * 2 || !s.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) {
+    if s.len() != N * 2
+        || !s
+            .bytes()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+    {
         return Err(bad());
     }
     let mut out = [0u8; N];

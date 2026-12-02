@@ -11,7 +11,9 @@ pub mod devicelog;
 pub mod envelope;
 pub mod epoch;
 pub mod identity;
+pub mod payload;
 pub mod recovery;
+pub mod replica;
 
 pub use error::SyncError;
 pub use identity::{AccountId, DeviceId, DeviceIdentity, DevicePublic};

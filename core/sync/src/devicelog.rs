@@ -20,8 +20,12 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         recovery_pk: Option<[u8; 32]>,
     },
-    Revoke { device: DeviceId },
-    RecoveryRotate { recovery_pk: [u8; 32] },
+    Revoke {
+        device: DeviceId,
+    },
+    RecoveryRotate {
+        recovery_pk: [u8; 32],
+    },
 }
 
 /// 一条日志。
@@ -47,7 +51,10 @@ impl LogEntry {
         b.extend_from_slice(&self.index.to_be_bytes());
         b.extend_from_slice(&self.prev);
         match &self.action {
-            Action::Add { device, recovery_pk } => {
+            Action::Add {
+                device,
+                recovery_pk,
+            } => {
                 b.push(1);
                 b.extend_from_slice(&device.sign_pk);
                 b.extend_from_slice(&device.kx_pk);
@@ -195,16 +202,28 @@ impl DeviceLog {
         }
         let by_recovery = e.issuer == self.recovery_id();
         let issuer_pk = if by_recovery {
-            if !matches!(e.action, Action::Add { recovery_pk: None, .. }) {
+            if !matches!(
+                e.action,
+                Action::Add {
+                    recovery_pk: None,
+                    ..
+                }
+            ) {
                 return Err(SyncError::BadLog("恢复身份只能添加设备"));
             }
             self.recovery_pk
         } else {
-            self.active.get(&e.issuer).ok_or(SyncError::UnknownDevice)?.sign_pk
+            self.active
+                .get(&e.issuer)
+                .ok_or(SyncError::UnknownDevice)?
+                .sign_pk
         };
         identity::verify(&issuer_pk, &e.signing_bytes(), &e.sig)?;
         match &e.action {
-            Action::Add { device, recovery_pk } => {
+            Action::Add {
+                device,
+                recovery_pk,
+            } => {
                 let id = device.device_id();
                 if recovery_pk.is_some() {
                     return Err(SyncError::BadLog("只有创世条目可包含恢复公钥"));
@@ -230,7 +249,12 @@ impl DeviceLog {
     }
 
     /// 签发并追加新条目。
-    pub fn append(&mut self, action: Action, by: Issuer<'_>, now_ms: u64) -> Result<&LogEntry, SyncError> {
+    pub fn append(
+        &mut self,
+        action: Action,
+        by: Issuer<'_>,
+        now_ms: u64,
+    ) -> Result<&LogEntry, SyncError> {
         let head = self.head();
         let mut e = LogEntry {
             account: self.account,

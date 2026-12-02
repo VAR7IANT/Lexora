@@ -44,11 +44,19 @@ impl EpochKey {
     fn wrap_key(epk: &[u8; 32], xpk: &[u8; 32], ss: [u8; 32]) -> Result<SecretKey, SyncError> {
         let mut salt = epk.to_vec();
         salt.extend_from_slice(xpk);
-        Ok(kdf::derive(&SecretKey::from_bytes(ss), &salt, b"lexora/wrap/v1")?)
+        Ok(kdf::derive(
+            &SecretKey::from_bytes(ss),
+            &salt,
+            b"lexora/wrap/v1",
+        )?)
     }
 
     /// 封装给设备：`epk ‖ nonce ‖ AEAD(k, EK, aad = account ‖ epoch ‖ device_id)`。
-    pub fn wrap_for_device(&self, account: AccountId, to: &DevicePublic) -> Result<Vec<u8>, SyncError> {
+    pub fn wrap_for_device(
+        &self,
+        account: AccountId,
+        to: &DevicePublic,
+    ) -> Result<Vec<u8>, SyncError> {
         let esk = EphemeralSecret::random_from_rng(OsRng);
         let epk = XPublic::from(&esk).to_bytes();
         let ss = esk.diffie_hellman(&XPublic::from(to.kx_pk));
@@ -74,7 +82,9 @@ impl EpochKey {
         if blob.len() < 32 + aead::NONCE_LEN + aead::TAG_LEN {
             return Err(SyncError::Malformed("封装密钥过短"));
         }
-        let epk: [u8; 32] = blob[..32].try_into().map_err(|_| SyncError::Malformed("epk"))?;
+        let epk: [u8; 32] = blob[..32]
+            .try_into()
+            .map_err(|_| SyncError::Malformed("epk"))?;
         let ss = me.kx_secret().diffie_hellman(&XPublic::from(epk));
         if !ss.was_contributory() {
             return Err(SyncError::Malformed("密钥协商公钥无效"));
@@ -83,7 +93,8 @@ impl EpochKey {
         let k = Self::wrap_key(&epk, &pub_.kx_pk, ss.to_bytes())?;
         let ctx = Self::device_ctx(account, epoch, pub_.device_id());
         let n = &blob[32..32 + aead::NONCE_LEN];
-        let plain = zeroize::Zeroizing::new(aead::open(&k, n, &ctx, &blob[32 + aead::NONCE_LEN..])?);
+        let plain =
+            zeroize::Zeroizing::new(aead::open(&k, n, &ctx, &blob[32 + aead::NONCE_LEN..])?);
         Ok(Self {
             epoch,
             key: SecretKey::from_slice(&plain)?,
@@ -91,8 +102,16 @@ impl EpochKey {
     }
 
     /// 封装给恢复封装密钥 RWK：`nonce ‖ AEAD(RWK, EK, aad = account ‖ epoch ‖ "recovery")`。
-    pub fn wrap_for_recovery(&self, account: AccountId, rwk: &SecretKey) -> Result<Vec<u8>, SyncError> {
-        let (nonce, ct) = aead::seal(rwk, &Self::recovery_ctx(account, self.epoch), self.key.expose())?;
+    pub fn wrap_for_recovery(
+        &self,
+        account: AccountId,
+        rwk: &SecretKey,
+    ) -> Result<Vec<u8>, SyncError> {
+        let (nonce, ct) = aead::seal(
+            rwk,
+            &Self::recovery_ctx(account, self.epoch),
+            self.key.expose(),
+        )?;
         let mut out = nonce.to_vec();
         out.extend_from_slice(&ct);
         Ok(out)
