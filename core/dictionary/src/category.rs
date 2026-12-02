@@ -93,8 +93,9 @@ impl Category {
         Self {
             id,
             name: Lww::new(name.to_string(), ts),
-            enabled: Lww::new(true, ts),
-            priority: Lww::new(0, ts),
+            // 默认值使用零时间戳，避免另一台设备创建同一预设分类时覆盖显式修改。
+            enabled: Lww::new(true, Hlc::ZERO),
+            priority: Lww::new(0, Hlc::ZERO),
             deleted: Lww::new(false, ts),
         }
     }

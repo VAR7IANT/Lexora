@@ -101,7 +101,7 @@ impl Entry {
         EntryId::from_bytes(id)
     }
 
-    /// 新建词条。文本与编码会被规范化；所有可变字段以 `ts` 作为初始时间戳。
+    /// 新建词条。文本与编码会被规范化。
     pub fn new(
         kind: EntryKind,
         code: &str,
@@ -118,11 +118,14 @@ impl Entry {
             code,
             source,
             created: ts,
-            category: Lww::new(None, ts),
-            pinned: Lww::new(None, ts),
-            blocked: Lww::new(false, ts),
-            weight_adjust: Lww::new(0, ts),
-            note: Lww::new(String::new(), ts),
+            // 默认值使用零时间戳：它们不是用户的写入，任何显式修改都必须胜过它们，
+            // 否则另一台设备独立创建同一词条时会把这些字段重置。
+            category: Lww::new(None, Hlc::ZERO),
+            pinned: Lww::new(None, Hlc::ZERO),
+            blocked: Lww::new(false, Hlc::ZERO),
+            weight_adjust: Lww::new(0, Hlc::ZERO),
+            note: Lww::new(String::new(), Hlc::ZERO),
+            // 创建本身表达“该词条应当存在”，因此 deleted=false 带创建时间戳（等同显式恢复）。
             deleted: Lww::new(false, ts),
             freq: FreqCounter::default(),
         })

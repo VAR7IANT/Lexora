@@ -16,6 +16,13 @@ pub struct Hlc {
 }
 
 impl Hlc {
+    /// 零时间戳：用于字段默认值，任何真实写入都晚于它。
+    pub const ZERO: Hlc = Hlc {
+        wall_ms: 0,
+        counter: 0,
+        device: DeviceId::from_bytes([0; 16]),
+    };
+
     pub const fn new(wall_ms: u64, counter: u32, device: DeviceId) -> Self {
         Self {
             wall_ms,

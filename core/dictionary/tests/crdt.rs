@@ -175,3 +175,34 @@ fn entry_serde_round_trip() {
     let json = serde_json::to_string(&e).unwrap();
     assert_eq!(serde_json::from_str::<Entry>(&json).unwrap(), e);
 }
+
+#[test]
+fn independent_creation_does_not_reset_explicit_edits() {
+    // 设备 A 创建并拉黑、置顶、加备注；离线的设备 B 之后独立创建同一词条。
+    let mut a = base(Hlc::new(1, 0, dev(1)));
+    a.blocked.set(true, Hlc::new(2, 0, dev(1)));
+    a.pinned.set(Some(0), Hlc::new(2, 1, dev(1)));
+    a.note.set("备注".into(), Hlc::new(2, 2, dev(1)));
+    a.category
+        .set(Some(PresetCategory::Law.id()), Hlc::new(2, 3, dev(1)));
+    let b = base(Hlc::new(3, 0, dev(2)));
+    for m in [merged(&a, &b), merged(&b, &a)] {
+        assert!(*m.blocked.get());
+        assert_eq!(*m.pinned.get(), Some(0));
+        assert_eq!(m.note.get(), "备注");
+        assert_eq!(*m.category.get(), Some(PresetCategory::Law.id()));
+        assert_eq!(m.created, Hlc::new(1, 0, dev(1)));
+    }
+}
+
+#[test]
+fn independent_preset_category_creation_keeps_edits() {
+    let mut a = Category::preset(PresetCategory::Gaming, Hlc::new(1, 0, dev(1)));
+    a.enabled.set(false, Hlc::new(2, 0, dev(1)));
+    a.priority.set(5, Hlc::new(2, 1, dev(1)));
+    let b = Category::preset(PresetCategory::Gaming, Hlc::new(9, 0, dev(2)));
+    let mut m = b.clone();
+    m.merge(&a).unwrap();
+    assert!(!*m.enabled.get());
+    assert_eq!(*m.priority.get(), 5);
+}
