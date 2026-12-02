@@ -3,6 +3,10 @@ schema:
   name: Lexora 全拼
   version: "1"
 
+switches:
+  - name: simplification
+    reset: 1
+
 engine:
   processors:
     - speller
@@ -12,6 +16,9 @@ engine:
     - fallback_segmentor
   translators:
     - script_translator
+  filters:
+    - simplifier
+    - uniquifier
 
 speller:
   alphabet: abcdefghijklmnopqrstuvwxyz
@@ -22,3 +29,6 @@ speller:
 translator:
   dictionary: lexora_pinyin
   enable_user_dict: false
+
+simplifier:
+  opencc_config: t2s.json

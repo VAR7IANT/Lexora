@@ -30,10 +30,16 @@ $null = New-Item -ItemType Directory -Path $Payload,$Release,$Data,$Source,$Vend
 $Pins = Get-Content -Raw "$Repo\dictionaries\rime\sources.json" | ConvertFrom-Json
 
 Download $Pins.windows "$Vendor\rime.7z"
+Download $Pins.windowsDeps "$Vendor\rime-deps.7z"
+Download $Pins.openccLicense "$Receipts\OpenCC.txt"
 Download $Pins.luna "$Vendor\luna.tar.gz"
 Download $Pins.essay "$Vendor\essay.tar.gz"
 Download $Pins.rimeLicense "$Receipts\librime.txt"
 Exec "${env:ProgramFiles}\7-Zip\7z.exe" @('x', '-y', "-o$Vendor", "$Vendor\rime.7z")
+Exec "${env:ProgramFiles}\7-Zip\7z.exe" @('x', '-y', "-o$Vendor\deps", "$Vendor\rime-deps.7z",
+    'share/opencc/t2s.json', 'share/opencc/TSCharacters.ocd2', 'share/opencc/TSPhrases.ocd2')
+$null = New-Item -ItemType Directory "$Data\opencc"
+Copy-Item "$Vendor\deps\share\opencc\*" "$Data\opencc"
 foreach ($Dict in @('luna','essay')) {
     $null = New-Item -ItemType Directory "$Vendor\$Dict"
     Exec 'tar.exe' @('-xzf', "$Vendor\$Dict.tar.gz", '-C', "$Vendor\$Dict", '--strip-components', '1')

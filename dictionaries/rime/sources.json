@@ -18,5 +18,17 @@
   "rimeLicense": {
     "url": "https://raw.githubusercontent.com/rime/librime/1c23358157934bd6e6d6981f0c0164f05393b497/LICENSE",
     "sha256": "f67d27a6d2d586fcfed4b4c886a83747095396a39b6641e18e855086be2ec400"
+  },
+  "windowsDeps": {
+    "url": "https://github.com/rime/librime/releases/download/1.13.1/rime-deps-1c23358-Windows-msvc-x64.7z",
+    "sha256": "3ede059e6c1f4cdd5843ced3205f76666b706e5f55ccf8e56e2d04791a376ff6"
+  },
+  "macosDeps": {
+    "url": "https://github.com/rime/librime/releases/download/1.13.1/rime-deps-1c23358-macOS-universal.tar.bz2",
+    "sha256": "2b4fc445eaa873f8c3a645daab298bfa2a072ac38b249403bb1402d1b85c8dfc"
+  },
+  "openccLicense": {
+    "url": "https://raw.githubusercontent.com/BYVoid/OpenCC/e5d6c5f1b78e28a5797e7ad3ede3513314e544b7/LICENSE",
+    "sha256": "b534e465949558eec2597b04f5092b5e161236a68dfbfd04d547592ac3964308"
   }
 }

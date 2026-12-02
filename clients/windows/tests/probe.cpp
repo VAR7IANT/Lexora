@@ -1,6 +1,7 @@
 #include "runtime.h"
 
 #include <cstdio>
+#include <oleauto.h>
 #include <string_view>
 
 int wmain(int argc, wchar_t** argv) {

@@ -11,6 +11,9 @@ fn main() {
             .std("c++17")
             .warnings_into_errors(true)
             .file(SOURCE);
+        if build.get_compiler().is_like_msvc() {
+            build.flag("/EHsc");
+        }
         if let (Some(include), Some(lib)) = (
             std::env::var_os("LEXORA_RIME_INCLUDE"),
             std::env::var_os("LEXORA_RIME_LIB"),
