@@ -7,6 +7,8 @@
 | chacha20poly1305 | 记录与密钥封装 AEAD | Apache-2.0 OR MIT | Rust crate |
 | hkdf、sha2 | 密钥派生、ID 哈希 | Apache-2.0 OR MIT | Rust crate |
 | argon2 | 口令派生 | Apache-2.0 OR MIT | Rust crate |
+| ed25519-dalek、x25519-dalek（curve25519-dalek 5） | 设备签名与密钥协商 | BSD-3-Clause | Rust crate |
+| hmac | 配对 MAC | Apache-2.0 OR MIT | Rust crate |
 | zeroize | 密钥清零 | Apache-2.0 OR MIT | Rust crate |
 
 Rust 与 Go 依赖的完整许可证清单由 `cargo deny check licenses` 与 `go-licenses`（计划）生成。发布时附带 SBOM（CycloneDX）。

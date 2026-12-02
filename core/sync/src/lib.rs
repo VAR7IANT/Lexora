@@ -7,10 +7,12 @@ mod error;
 
 mod hexser;
 
+pub mod auth;
 pub mod devicelog;
 pub mod envelope;
 pub mod epoch;
 pub mod identity;
+pub mod pairing;
 pub mod payload;
 pub mod recovery;
 pub mod replica;

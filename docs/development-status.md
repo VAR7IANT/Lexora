@@ -28,7 +28,7 @@
 | 3 | 拼音解析、候选排序、用户词频学习 | ⬜ | |
 | 4 | librime 引擎集成 | ⬜ | |
 | 5 | 本地词库加密与密钥管理 | ✅ | `lexora-crypto`：XChaCha20-Poly1305、HKDF-SHA256、Argon2id（均为 RustCrypto 实现）；密钥清零与不可打印；密钥封装（AAD 绑定版本、用途与 KDF 参数）；`KeyStore` 抽象 + 口令封装文件后备。`lexora-storage`：`XChaChaCodec`（AAD = kind‖id）、打开时密钥校验、`rekey` 密钥轮换与明文库迁移、`compact` 清除残留。系统安全存储（DPAPI / Keychain / Keystore / Secret Service）在模块 8 实现 |
-| 6 | 多端词库同步协议 | ⬜ | |
+| 6 | 多端词库同步协议 | ✅ | `lexora-sync`：设备身份（Ed25519 / X25519，dalek 3）、信封格式（签名 + XChaCha20-Poly1305 + 256 字节填充）、纪元密钥封装（设备 / 恢复）、设备日志（哈希链、签发者验证、回滚与分叉检测）、恢复密钥（Crockford Base32）、配对（二维码 HMAC、带承诺的 SAS）、客户端状态机（乱序缓存、幂等、分叉 / 回滚 / 冻结检测、撤销冻结、纪元轮换）。载荷只含词库与允许同步的设置。HTTP 传输与服务器在模块 7 |
 | 7 | Go 自托管同步服务器 | ⬜ | |
 | 8 | Windows / macOS / Linux / Android / iOS 客户端适配 | ⬜ | 需要真实设备，验证状态将如实标注 |
 

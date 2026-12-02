@@ -14,6 +14,9 @@ use crate::SyncError;
 /// 每台设备最多缓存的乱序信封数，防止内存被耗尽。
 const MAX_PENDING: usize = 10_000;
 
+/// 封装给某台设备的纪元密钥。
+pub type WrappedFor = (DeviceId, Vec<u8>);
+
 /// 可持久化的同步进度（不含任何密钥）。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplicaState {
@@ -104,7 +107,7 @@ impl Replica {
 
     /// 轮换纪元：生成新纪元密钥，返回它以及封装给每台有效设备的结果。
     /// 调用方再用恢复密钥封装（若有）并上传。
-    pub fn rotate(&mut self) -> Result<(EpochKey, Vec<(DeviceId, Vec<u8>)>), SyncError> {
+    pub fn rotate(&mut self) -> Result<(EpochKey, Vec<WrappedFor>), SyncError> {
         let next = self.current_epoch().map_or(0, |e| e + 1);
         let k = EpochKey::generate(next)?;
         let wrapped = self

@@ -3,7 +3,6 @@
 use std::fmt;
 
 use ed25519_dalek::{Signer, SigningKey, Verifier, VerifyingKey};
-use rand_core::OsRng;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use x25519_dalek::{PublicKey as XPublic, StaticSecret};
@@ -86,11 +85,15 @@ impl fmt::Debug for DeviceIdentity {
 }
 
 impl DeviceIdentity {
+    /// 用系统安全随机数源生成新身份。
     pub fn generate() -> Self {
-        Self {
-            sign: SigningKey::generate(&mut OsRng),
-            kx: StaticSecret::random_from_rng(OsRng),
-        }
+        Self::try_generate().expect("系统随机数源不可用")
+    }
+
+    pub fn try_generate() -> Result<Self, SyncError> {
+        let s = zeroize::Zeroizing::new(lexora_crypto::random_bytes::<32>()?);
+        let k = zeroize::Zeroizing::new(lexora_crypto::random_bytes::<32>()?);
+        Ok(Self::from_seeds(&s, &k))
     }
 
     /// 从两段 32 字节种子恢复（从系统安全存储读出时使用）。

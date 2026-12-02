@@ -14,11 +14,10 @@ workspace = true
 [dependencies]
 lexora-crypto.workspace = true
 lexora-dictionary.workspace = true
-ed25519-dalek = { version = "2", features = ["rand_core", "zeroize"] }
-x25519-dalek = { version = "2", features = ["static_secrets", "zeroize"] }
+ed25519-dalek = { version = "3", default-features = false, features = ["fast", "zeroize"] }
+x25519-dalek = { version = "3", default-features = false, features = ["precomputed-tables", "static_secrets", "zeroize"] }
 hmac = "0.12"
 sha2.workspace = true
-rand_core = { version = "0.6", features = ["getrandom"] }
 zeroize = "1"
 serde.workspace = true
 serde_json.workspace = true

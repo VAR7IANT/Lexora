@@ -1,8 +1,7 @@
 //! 纪元密钥与密钥封装（§3、§4.2）。
 
 use lexora_crypto::{aead, kdf, SecretKey};
-use rand_core::OsRng;
-use x25519_dalek::{EphemeralSecret, PublicKey as XPublic};
+use x25519_dalek::{PublicKey as XPublic, StaticSecret};
 
 use crate::identity::{AccountId, DeviceId, DeviceIdentity, DevicePublic};
 use crate::SyncError;
@@ -57,7 +56,10 @@ impl EpochKey {
         account: AccountId,
         to: &DevicePublic,
     ) -> Result<Vec<u8>, SyncError> {
-        let esk = EphemeralSecret::random_from_rng(OsRng);
+        // 临时密钥：用后即丢弃（离开作用域清零）。
+        let esk = StaticSecret::from(*zeroize::Zeroizing::new(
+            lexora_crypto::random_bytes::<32>()?
+        ));
         let epk = XPublic::from(&esk).to_bytes();
         let ss = esk.diffie_hellman(&XPublic::from(to.kx_pk));
         if !ss.was_contributory() {
