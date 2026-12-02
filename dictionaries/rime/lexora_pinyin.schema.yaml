@@ -25,6 +25,12 @@ speller:
   delimiter: "'"
   algebra:
     - "abbrev/^([a-z]).+$/$1/"
+    - "derive/^hao$/haoo/"
+    - "derive/^([djlqtx])ian$/$1ain/"
+    - "derive/ing$/ign/"
+    - "derive/^xie$/ixe/"
+    - "derive/^([gkh])ua$/u$1a/"
+    - "derive/^sh([aeiou])$/hs$1/"
 
 translator:
   dictionary: lexora_pinyin

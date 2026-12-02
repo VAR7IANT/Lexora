@@ -85,10 +85,10 @@ import_tables:
 | 全拼 | 12/12 | 12/12 |
 | 长句 | 8/10 | 8/10 |
 | 简拼 | 3/8 | 7/8 |
-| 错拼 | 0/8 | 2/8 |
+| 错拼 | 6/8 | 6/8 |
 | 专业术语 | 6/8 | 6/8 |
 | 中英文混输 | 0/8 | 0/8 |
 
-10,773 次键事件的 P50 为 0.096 ms，P95 为 2.377 ms，峰值 RSS 为 19,648 KiB。错拼和混输仍有明确的质量缺口。桌面 UI、完整应用输入及微软拼音的对照数据待测。
+10,773 次键事件的 P50 为 0.093 ms，P95 为 2.182 ms，峰值 RSS 为 19,760 KiB。加入六条保守的拼写派生规则后，错拼 Top‑5 从 2/8 提高到 6/8。中英文混输仍有明确的质量缺口。桌面 UI、完整应用输入及微软拼音的对照数据待测。
 
 先使用 [固定的词库源](../dictionaries/rime/sources.json) 和 `dictionaries/rime/` 的 YAML 方案通过 librime 1.13.1 的 `rime_deployer --build` 生成预编译资源。把 OpenCC 的 `t2s.json`、`TSPhrases.ocd2` 和 `TSCharacters.ocd2` 放在目标资源目录的 `opencc/`。然后运行 `cargo run --release --locked -p lexora-desktop --features native --example alpha_quality -- <预编译资源目录> benchmarks/quality/alpha.tsv`。
