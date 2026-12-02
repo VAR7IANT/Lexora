@@ -18,9 +18,10 @@ use std::sync::{Arc, Mutex};
 use keyring_core::{CredentialStore, Entry, Error as KrError};
 use lexora_crypto::keystore::{validate_name, KeyStore};
 use lexora_crypto::{CryptoError, SecretKey};
+use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-/// 默认服务名：系统密钥库中所有 Lexora 条目都挂在这个服务下。
+/// 默认服务名前缀：系统密钥库中所有 Lexora 条目都挂在“前缀.目录哈希”下。
 pub const DEFAULT_SERVICE: &str = "dev.lexora.keys";
 
 /// 进程间互斥文件名，保证 `store_if_absent` 跨进程原子。
@@ -96,6 +97,10 @@ impl OsKeyStore {
     }
 
     /// 指定底层存储与服务名（测试与多配置文件场景）。
+    ///
+    /// 系统密钥库中的命名空间 = 服务名 + 状态目录规范路径的哈希，互斥文件也放在
+    /// 该目录下，因此“同一命名空间”与“同一把锁”一一对应：不同数据目录各有独立密钥，
+    /// 同一数据目录的多个进程共享同一把锁。
     pub fn with_store(
         store: Arc<CredentialStore>,
         service: &str,
@@ -109,12 +114,21 @@ impl OsKeyStore {
         if !ok {
             return Err(CryptoError::KeyStore("服务名不合法".into()));
         }
+        let dir = std::fs::canonicalize(state_dir)
+            .map_err(|e| CryptoError::KeyStore(format!("状态目录不可用：{}", e.kind())))?;
+        let digest = Sha256::digest(dir.as_os_str().as_encoded_bytes());
+        let tag: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
         Ok(Self {
             store,
-            service: service.to_owned(),
-            lock_path: state_dir.join(LOCK_FILE),
+            service: format!("{service}.{tag}"),
+            lock_path: dir.join(LOCK_FILE),
             local: Mutex::new(()),
         })
+    }
+
+    /// 系统密钥库中实际使用的服务名（含目录哈希），用于诊断。
+    pub fn namespace(&self) -> &str {
+        &self.service
     }
 
     fn entry(&self, name: &str) -> Result<Entry, CryptoError> {

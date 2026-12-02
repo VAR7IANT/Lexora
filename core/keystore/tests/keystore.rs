@@ -58,14 +58,14 @@ fn concurrent_initialization_agrees_on_one_key() {
 fn wrong_length_secret_is_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let store = mock::Store::new().unwrap();
+    let ks = OsKeyStore::with_store(store.clone(), "dev.lexora.test", dir.path()).unwrap();
     let e = keyring_core::Entry::new_in_store(
-        &(store.clone() as Arc<keyring_core::CredentialStore>),
-        "dev.lexora.test",
+        &(store as Arc<keyring_core::CredentialStore>),
+        ks.namespace(),
         "short",
     )
     .unwrap();
     e.set_secret(&[1, 2, 3]).unwrap();
-    let ks = OsKeyStore::with_store(store, "dev.lexora.test", dir.path()).unwrap();
     assert!(ks.load("short").is_err());
 }
 
@@ -106,4 +106,23 @@ fn hex(b: &[u8]) -> String {
 #[test]
 fn platform_store_never_panics() {
     let _ = lexora_keystore::platform_store();
+}
+
+/// 同一服务名、不同数据目录：各自独立的密钥与锁，互不覆盖；
+/// 同一数据目录的两个实例：共享命名空间，并发初始化得到同一把密钥。
+#[test]
+fn namespace_follows_state_dir() {
+    let store = mock::Store::new().unwrap();
+    let (d1, d2) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let a = OsKeyStore::with_store(store.clone(), "dev.lexora.test", d1.path()).unwrap();
+    let b = OsKeyStore::with_store(store.clone(), "dev.lexora.test", d2.path()).unwrap();
+    assert_ne!(a.namespace(), b.namespace());
+    let ka = load_or_create_local_root(&a).unwrap();
+    let kb = load_or_create_local_root(&b).unwrap();
+    assert_ne!(ka.expose(), kb.expose());
+    assert_eq!(load_or_create_local_root(&a).unwrap().expose(), ka.expose());
+
+    let a2 = OsKeyStore::with_store(store, "dev.lexora.test", d1.path()).unwrap();
+    assert_eq!(a.namespace(), a2.namespace());
+    assert_eq!(a2.load(LOCAL_ROOT).unwrap().unwrap().expose(), ka.expose());
 }

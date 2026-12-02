@@ -860,6 +860,7 @@ dependencies = [
  "apple-native-keyring-store",
  "keyring-core",
  "lexora-crypto",
+ "sha2 0.10.9",
  "tempfile",
  "windows-native-keyring-store",
  "zbus-secret-service-keyring-store",
