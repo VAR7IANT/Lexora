@@ -47,6 +47,13 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - if: hashFiles('Cargo.toml') != ''
         run: cargo test --workspace --locked
+      # 真实系统密钥库往返测试：macOS Keychain、Windows 凭据管理器。
+      # Linux 运行器没有 Secret Service 会话，只跑模拟存储测试。
+      - if: hashFiles('Cargo.toml') != '' && runner.os != 'Linux'
+        name: 系统密钥库实机测试
+        env:
+          LEXORA_OS_KEYSTORE_TEST: "1"
+        run: cargo test -p lexora-keystore --locked --test keystore os_store -- --nocapture
 
   rime:
     name: librime 原生集成（Linux）
