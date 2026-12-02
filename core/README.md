@@ -2,8 +2,9 @@
 
 | crate | 目录 | 内容 | 状态 |
 | --- | --- | --- | --- |
-| `lexora-dictionary` | `dictionary/` | 词条、HLC、LWW 寄存器、按设备词频计数器、分类、设置、存储接口 | 模块 1 |
+| `lexora-dictionary` | `dictionary/` | 词条、HLC、LWW 寄存器、按设备词频计数器、分类、设置、存储接口；`UserDictionary` 与导入导出 | 模块 1–2 |
 | `lexora-engine` | `engine/` | `Engine` trait、候选词、输入上下文与隐私策略 | 模块 1 |
+| `lexora-storage` | `storage/` | SQLite 持久化、可替换的记录编解码层（模块 5 加入加密） | 模块 2 |
 | 拼音 / 排序 / 个性化 | `pinyin/` `ranking/` `personalization/` | 拼音切分、候选排序、词频学习 | 模块 3 |
 | librime 后端 | `engine/` | `RimeEngine` | 模块 4 |
 | `lexora-crypto` | `crypto/` | 本地加密与密钥管理 | 模块 5 |

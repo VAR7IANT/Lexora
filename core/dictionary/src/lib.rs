@@ -13,11 +13,13 @@ mod entry;
 mod error;
 mod hlc;
 mod ids;
+pub mod io;
 mod lww;
 mod merge;
 mod normalize;
 mod setting;
 mod store;
+mod user_dict;
 
 pub use category::{Category, PresetCategory};
 pub use entry::{Entry, EntryKind, EntrySource, FreqCounter};
@@ -29,3 +31,4 @@ pub use merge::Merge;
 pub use normalize::{normalize_code, normalize_text, MAX_CODE_CHARS, MAX_TEXT_CHARS};
 pub use setting::{Setting, SYNCABLE_SETTING_KEYS};
 pub use store::{Batch, MemoryStore, Snapshot, Store};
+pub use user_dict::UserDictionary;

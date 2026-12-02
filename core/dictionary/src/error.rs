@@ -7,6 +7,8 @@ pub enum DictError {
     EmptyText,
     #[error("词条文本超过 {0} 个字符")]
     TextTooLong(usize),
+    #[error("普通词不能包含换行或制表符")]
+    BadText,
     #[error("编码为空")]
     EmptyCode,
     #[error("编码超过 {0} 个字符")]
@@ -19,4 +21,8 @@ pub enum DictError {
     FutureTimestamp,
     #[error("ID 格式无效")]
     BadId,
+    #[error("词条或分类不存在")]
+    NotFound,
+    #[error("导入文件过大")]
+    ImportTooLarge,
 }
