@@ -11,8 +11,11 @@
 - 模块 2：`UserDictionary` 内存词库与导入导出（TXT / CSV / JSON / Rime，导入前预览）；`lexora-storage` SQLite 持久化（WAL、secure_delete、架构版本与损坏检测，记录编解码层可替换）。
 - 模块 5：`lexora-crypto` 本地加密与密钥管理（XChaCha20-Poly1305、HKDF、Argon2id 口令封装、`KeyStore` 抽象）；`lexora-storage` 加入 `XChaChaCodec`、密钥校验、密钥轮换与明文库迁移。
 
+- 原生 librime 后端支持离线全拼、基础简拼、候选翻页与分段选词上屏，并提供开发基准与原生集成测试。
+
 ### 修复
 
 - SQLite 原子初始化表、架构版本与编解码器元信息。读取词库时使用一致性快照，并校验记录键与数据是否一致。
 - 数据库错误隐藏来自文件的原始内容。重复应用导入预览可保留现有词频与手动调整。
 - 修正置顶位次上限的排序，并把 workspace 最低 Rust 版本更新到锁定的 SQLite 依赖要求的 1.89。
+- 组字查询、候选和上屏对象的 Debug 输出隐藏输入内容。

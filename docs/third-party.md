@@ -2,7 +2,7 @@
 
 | 组件 | 用途 | 许可证 | 使用方式 |
 | --- | --- | --- | --- |
-| librime | 基础输入引擎 | BSD-3-Clause | 动态链接（计划） |
+| librime | 基础输入引擎 | BSD-3-Clause | 可选原生特性，Linux 原生测试已验证共享库链接 |
 | rusqlite（含 SQLite） | 本地持久化 | MIT（SQLite 为公有领域） | 静态链接（bundled） |
 | chacha20poly1305 | 记录与密钥封装 AEAD | Apache-2.0 OR MIT | Rust crate |
 | hkdf、sha2 | 密钥派生、ID 哈希 | Apache-2.0 OR MIT | Rust crate |
