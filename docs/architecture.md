@@ -86,17 +86,18 @@
 
 ## 4. 引擎抽象
 
+当前 Rust 接口接受整段组字查询，并定义候选、上屏通知与会话重置。平台按键事件映射及 C ABI 在桌面 MVP 阶段实现。
+
 ```rust
-pub trait Engine {
-    fn process_key(&mut self, key: KeyEvent) -> Result<Response>;
-    fn context(&self) -> Composition;     // 预编辑串、光标、候选页
-    fn select_candidate(&mut self, index: usize) -> Result<Response>;
-    fn reset(&mut self);
-    fn set_option(&mut self, option: EngineOption, enabled: bool);
+pub trait Engine: Send {
+    fn info(&self) -> EngineInfo;
+    fn candidates(&mut self, query: &Query<'_>) -> Result<Vec<Candidate>, EngineError>;
+    fn on_commit(&mut self, _commit: &Commit, _ctx: &InputContext) {}
+    fn reset(&mut self) {}
 }
 ```
 
-- `RimeEngine`：通过 `librime` 的 C API（`rime_get_api()`）实现，动态加载。
+- `RimeEngine` 通过 librime 的 C API（`rime_get_api()`）实现。原生会话负责分段选词及候选翻页。
 - `LiteEngine`：Rust 实现的拼音切分 + 词典检索 + 二元语言模型，用于测试与降级。
 - `PersonalizedEngine<E: Engine>`：包装任意引擎，对候选做个性化重排序、注入用户词和快捷短语、执行黑名单，并在**非敏感上下文**中学习。
 

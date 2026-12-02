@@ -18,3 +18,7 @@
 ## 后果
 - 需要处理 librime 的 C++ 运行时、Boost 等依赖在各平台的打包；iOS 上体积与内存需评估。
 - librime 的部署目录（schema、词库编译结果）需要放在输入法进程可读、AppContainer 可访问的位置（Windows）。
+
+## 实现进度
+
+`core/rime` 用 C++ 保持 librime 版本化结构体的布局与原生库一致，Rust 仅接收候选和提交的 UTF-8 文本。第一版通过系统链接器加载 librime 共享库，以 `native` 特性和常规 Rust 构建隔离。运行时使用预编译数据与专用会话，不运行部署和用户词库同步。Windows、macOS 的库分发与平台装载待验证。

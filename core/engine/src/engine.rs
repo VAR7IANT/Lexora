@@ -1,3 +1,5 @@
+use std::fmt;
+
 use crate::{Candidate, Commit, EngineError, InputContext};
 
 /// 引擎描述信息。
@@ -8,7 +10,7 @@ pub struct EngineInfo {
 }
 
 /// 一次候选查询。
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct Query<'a> {
     /// 当前组字串（小写 ASCII 拼音或短语编码）。
     pub input: &'a str,
@@ -17,6 +19,15 @@ pub struct Query<'a> {
     pub context: &'a InputContext,
     /// 上一次提交的文本，用于上下文排序。只在内存中，敏感场景必须为 `None`。
     pub previous: Option<&'a str>,
+}
+
+impl fmt::Debug for Query<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Query")
+            .field("limit", &self.limit)
+            .field("context", &self.context)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a> Query<'a> {
@@ -70,5 +81,23 @@ mod tests {
         let ctx = InputContext::default();
         let q = Query::new("ni", 5, &ctx).with_previous(Some("你好"));
         assert_eq!(q.previous, Some("你好"));
+    }
+
+    #[test]
+    fn input_types_hide_text_in_debug_output() {
+        use crate::CandidateSource;
+
+        let ctx = InputContext::default();
+        let query = Query::new("fakecode", 1, &ctx).with_previous(Some("虚构上下文"));
+        let mut candidate = Candidate::new("虚构候选", 8, 1.0, CandidateSource::Engine);
+        candidate.comment = Some("虚构备注".into());
+        let commit = Commit {
+            code: "fakecode".into(),
+            candidate: candidate.clone(),
+        };
+        let debug = format!("{query:?} {commit:?} {candidate:?}");
+        for text in ["fakecode", "虚构上下文", "虚构候选", "虚构备注"] {
+            assert!(!debug.contains(text));
+        }
     }
 }

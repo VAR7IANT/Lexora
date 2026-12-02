@@ -1,0 +1,24 @@
+schema:
+  schema_id: lexora_pinyin
+  name: Lexora 测试全拼
+  version: "1"
+
+engine:
+  processors:
+    - speller
+    - express_editor
+  segmentors:
+    - abc_segmentor
+    - fallback_segmentor
+  translators:
+    - script_translator
+
+speller:
+  alphabet: abcdefghijklmnopqrstuvwxyz
+  delimiter: "'"
+  algebra:
+    - "abbrev/^([a-z]).+$/$1/"
+
+translator:
+  dictionary: lexora_pinyin
+  enable_user_dict: false

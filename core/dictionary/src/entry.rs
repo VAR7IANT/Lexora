@@ -110,10 +110,7 @@ impl Entry {
         ts: Hlc,
     ) -> Result<Self, DictError> {
         let code = normalize_code(kind, code)?;
-        let text = normalize_text(text)?;
-        if kind == EntryKind::Word && text.contains(['\n', '\t']) {
-            return Err(DictError::BadText);
-        }
+        let text = Self::normalize_entry_text(kind, text)?;
         Ok(Self {
             id: Self::compute_id(kind, &code, &text),
             kind,
@@ -132,6 +129,25 @@ impl Entry {
             deleted: Lww::new(false, ts),
             freq: FreqCounter::default(),
         })
+    }
+
+    /// 验证反序列化的词条具有合法的规范化文本、编码和内容 ID。
+    pub fn validate_identity(&self) -> Result<(), DictError> {
+        if normalize_code(self.kind, &self.code)? != self.code
+            || Self::normalize_entry_text(self.kind, &self.text)? != self.text
+            || Self::compute_id(self.kind, &self.code, &self.text) != self.id
+        {
+            return Err(DictError::IdMismatch);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn normalize_entry_text(kind: EntryKind, text: &str) -> Result<String, DictError> {
+        let text = normalize_text(text)?;
+        if kind == EntryKind::Word && text.contains(['\n', '\t']) {
+            return Err(DictError::BadText);
+        }
+        Ok(text)
     }
 
     /// 未被删除。
