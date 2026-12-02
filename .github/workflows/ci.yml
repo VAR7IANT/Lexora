@@ -28,8 +28,12 @@ jobs:
       - run: bash scripts/check-secrets.sh
 
   rust:
-    name: Rust 核心
-    runs-on: ubuntu-24.04
+    name: Rust 核心（${{ matrix.os }}）
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -43,6 +47,21 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - if: hashFiles('Cargo.toml') != ''
         run: cargo test --workspace --locked
+
+  rime:
+    name: librime 原生集成（Linux）
+    runs-on: ubuntu-24.04
+    container: rust:1.89.0-trixie@sha256:57407b378b2b6e07b48a6135a20c87cc22ea6e249c0acf6cb1833ead3cf116e9
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 安装原生库和部署工具
+        run: |
+          apt-get update
+          apt-get install --no-install-recommends -y librime-dev librime-bin pkg-config
+      - run: cargo test --workspace --all-features --locked
+      - run: cargo build --release --locked -p lexora-rime --features native --example native_quality
 
   rust-supply-chain:
     name: Rust 依赖审计（许可证 / 漏洞 / 来源）
