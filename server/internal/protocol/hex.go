@@ -43,3 +43,9 @@ func (b *Bytes32) UnmarshalJSON(d []byte) error { return decodeFixed(d, b[:]) }
 func (b *Bytes64) UnmarshalJSON(d []byte) error { return decodeFixed(d, b[:]) }
 
 func (b Bytes16) String() string { return hex.EncodeToString(b[:]) }
+
+// UnmarshalText 解析 URL 路径等处的小写十六进制 ID。
+func (b *Bytes16) UnmarshalText(s []byte) error {
+	q, _ := json.Marshal(string(s))
+	return decodeFixed(q, b[:])
+}

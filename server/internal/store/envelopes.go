@@ -128,11 +128,3 @@ func (s *Store) LatestSnapshot(ctx context.Context, account []byte, kind byte) (
 	}
 	return r, err
 }
-
-// Usage 返回账户的元数据统计（供管理接口使用，不含内容）。
-func (s *Store) Usage(ctx context.Context, account []byte) (count, bytes, last int64, err error) {
-	err = s.db.QueryRowContext(ctx,
-		"SELECT COUNT(*), COALESCE(SUM(LENGTH(blob)), 0), COALESCE(MAX(received_at), 0) FROM envelopes WHERE account = ?",
-		account).Scan(&count, &bytes, &last)
-	return
-}

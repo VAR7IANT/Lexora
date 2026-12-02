@@ -75,3 +75,9 @@ func (s *Store) PurgeExpired(ctx context.Context, now int64) error {
 	}
 	return nil
 }
+
+// DeleteToken 删除单个令牌（恢复令牌用过一次后立即作废）。
+func (s *Store) DeleteToken(ctx context.Context, hash []byte) error {
+	_, err := s.db.ExecContext(ctx, "DELETE FROM tokens WHERE hash = ?", hash)
+	return err
+}

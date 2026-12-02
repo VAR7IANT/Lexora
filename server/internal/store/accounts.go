@@ -106,3 +106,37 @@ func isConstraint(err error) bool {
 	// SQLITE_CONSTRAINT 的主错误码为 19，扩展码低 8 位相同。
 	return errors.As(err, &c) && c.Code()&0xff == 19
 }
+
+// AccountMeta 是管理接口可见的账户元数据（不含任何内容）。
+type AccountMeta struct {
+	ID        []byte
+	CreatedAt int64
+	LogLen    int64
+	Envelopes int64
+	Bytes     int64
+	LastSync  int64
+}
+
+// ListAccounts 列出所有账户的元数据。
+func (s *Store) ListAccounts(ctx context.Context) ([]AccountMeta, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT a.id, a.created_at,
+		       (SELECT COUNT(*) FROM device_log d WHERE d.account = a.id),
+		       (SELECT COUNT(*) FROM envelopes e WHERE e.account = a.id),
+		       (SELECT COALESCE(SUM(LENGTH(blob)), 0) FROM envelopes e WHERE e.account = a.id),
+		       (SELECT COALESCE(MAX(received_at), 0) FROM envelopes e WHERE e.account = a.id)
+		FROM accounts a ORDER BY a.created_at`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AccountMeta
+	for rows.Next() {
+		var m AccountMeta
+		if err := rows.Scan(&m.ID, &m.CreatedAt, &m.LogLen, &m.Envelopes, &m.Bytes, &m.LastSync); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
