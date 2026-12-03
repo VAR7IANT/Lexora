@@ -131,6 +131,36 @@ fn abi_composes_and_applies_learning_only_after_opt_in_and_insertion() {
     );
     type_code(session, "ni'hao");
     assert_eq!(text(session, 2, 0), word);
+    for extra in ["词一", "词二", "词三"] {
+        assert_eq!(
+            unsafe {
+                lexora_add_word(
+                    session,
+                    b"ni".as_ptr(),
+                    2,
+                    extra.as_ptr(),
+                    extra.len() as u32,
+                )
+            },
+            0
+        );
+    }
+    assert_eq!(lexora_reset(session), 0);
+    let page0 = type_code(session, "ni");
+    assert_eq!(page0.page, 0);
+    assert_eq!(page0.candidate_count, 5);
+    assert_eq!(lexora_would_handle(session, 7, 0), 1);
+    let page1 = key(session, 7, 0);
+    assert_eq!(page1.page, 1);
+    assert_eq!(page1.candidate_count, 1);
+    let page1_word = text(session, 2, 0);
+    assert_eq!(page1_word, "拟");
+    assert_eq!(lexora_would_handle(session, 6, 0), 1);
+    assert_eq!(key(session, 6, 0).page, 0);
+    assert_eq!(key(session, 7, 0).page, 1);
+    assert_eq!(key(session, 8, 0).flags & 4, 4);
+    assert_eq!(text(session, 3, 0), page1_word);
+    assert_eq!(lexora_finish_commit(session, 1), 0);
     assert_eq!(lexora_set_scope(session, 0), 0);
     type_code(session, "nihao");
     assert_eq!(text(session, 2, 0), "你好");

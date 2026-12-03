@@ -15,6 +15,38 @@ struct Key {
     uint32_t value = 0;
 };
 
+bool is_modifier_key(WPARAM key) {
+    switch (key) {
+        case VK_SHIFT: case VK_LSHIFT: case VK_RSHIFT:
+        case VK_CONTROL: case VK_LCONTROL: case VK_RCONTROL:
+        case VK_MENU: case VK_LMENU: case VK_RMENU:
+        case VK_LWIN: case VK_RWIN: case VK_CAPITAL:
+            return true;
+        default:
+            return false;
+    }
+}
+
+UINT monitor_dpi(HMONITOR monitor, HDC fallback_dc) {
+    using GetDpiForMonitorFn = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
+    static const auto get_dpi = []() -> GetDpiForMonitorFn {
+        // Shcore.dll is a Windows system DLL; load only from System32.
+        if (auto shcore = LoadLibraryExW(L"shcore.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) {
+            return reinterpret_cast<GetDpiForMonitorFn>(GetProcAddress(shcore, "GetDpiForMonitor"));
+        }
+        return nullptr;
+    }();
+    if (get_dpi && monitor) {
+        UINT x = 0;
+        UINT y = 0;
+        if (SUCCEEDED(get_dpi(monitor, 0 /* MDT_EFFECTIVE_DPI */, &x, &y)) && y >= 72) {
+            return y;
+        }
+    }
+    const int fallback = fallback_dc ? GetDeviceCaps(fallback_dc, LOGPIXELSY) : 96;
+    return fallback >= 72 ? static_cast<UINT>(fallback) : 96U;
+}
+
 Key map_key(WPARAM key) {
     const auto down = [](int vk) { return GetKeyState(vk) < 0; };
     if (down(VK_MENU) || down(VK_LWIN) || down(VK_RWIN)) return {};
@@ -117,19 +149,35 @@ uint32_t input_scope(ITfContext* context, TfEditCookie ec) {
     if (!scopes) return LEXORA_UNKNOWN;
     InputScope* list = nullptr;
     UINT count = 0;
-    uint32_t result = LEXORA_UNKNOWN;
+    bool saw_text = false;
+    bool saw_no_learn = false;
+    bool saw_sensitive = false;
     if (SUCCEEDED(scopes->GetInputScopes(&list, &count)) && list) {
         for (UINT i = 0; i < count; ++i) {
-            if (list[i] != IS_DEFAULT && list[i] != IS_TEXT &&
-                list[i] != IS_SEARCH && list[i] != IS_CHAT) {
-                result = LEXORA_SENSITIVE;
-                break;
+            switch (list[i]) {
+                case IS_DEFAULT:
+                case IS_TEXT:
+                case IS_CHINESE_HALFWIDTH:
+                case IS_CHINESE_FULLWIDTH:
+                    saw_text = true;
+                    break;
+                case IS_SEARCH:
+                case IS_SEARCH_INCREMENTAL:
+                case IS_CHAT:
+                case IS_CHAT_WITHOUT_EMOJI:
+                case IS_PRIVATE:
+                    saw_no_learn = true;
+                    break;
+                default:
+                    saw_sensitive = true;
+                    break;
             }
-            if (list[i] == IS_DEFAULT || list[i] == IS_TEXT) result = LEXORA_TEXT_FIELD;
+            if (saw_sensitive) break;
         }
     }
     CoTaskMemFree(list);
-    return result;
+    if (saw_sensitive) return LEXORA_SENSITIVE;
+    return (saw_text && !saw_no_learn) ? LEXORA_TEXT_FIELD : LEXORA_UNKNOWN;
 }
 
 HRESULT clear_composition(ITfComposition* composition, TfEditCookie ec) {
@@ -140,7 +188,8 @@ HRESULT clear_composition(ITfComposition* composition, TfEditCookie ec) {
 }
 
 class Tip final : public ITfTextInputProcessorEx, public ITfKeyEventSink,
-                  public ITfCompositionSink, public ITfThreadMgrEventSink {
+                  public ITfCompositionSink, public ITfThreadMgrEventSink,
+                  public ITfTextLayoutSink {
 public:
     Tip() { ++g_objects; }
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
@@ -152,6 +201,7 @@ public:
         else if (iid == __uuidof(ITfKeyEventSink)) *out = static_cast<ITfKeyEventSink*>(this);
         else if (iid == __uuidof(ITfCompositionSink)) *out = static_cast<ITfCompositionSink*>(this);
         else if (iid == __uuidof(ITfThreadMgrEventSink)) *out = static_cast<ITfThreadMgrEventSink*>(this);
+        else if (iid == __uuidof(ITfTextLayoutSink)) *out = static_cast<ITfTextLayoutSink*>(this);
         else return E_NOINTERFACE;
         AddRef();
         return S_OK;
@@ -219,9 +269,19 @@ public:
     }
     HRESULT STDMETHODCALLTYPE OnTestKeyDown(ITfContext* context, WPARAM vk, LPARAM, BOOL* eaten) override {
         if (!eaten) return E_POINTER;
+        *eaten = FALSE;
+        if (!session_ || !context) return S_OK;
+        if (input_disabled(context)) {
+            *eaten = composition_ != nullptr;
+            return S_OK;
+        }
         const auto key = map_key(vk);
-        *eaten = session_ && context && key.kind && !input_disabled(context) &&
-                 api_.lexora_would_handle(session_, key.kind, key.value) > 0;
+        if (key.kind) {
+            *eaten = api_.lexora_would_handle(session_, key.kind, key.value) > 0;
+        } else if (composition_ && !is_modifier_key(vk)) {
+            // Let OnKeyDown clear the active composition before the host receives the key.
+            *eaten = TRUE;
+        }
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE OnKeyDown(ITfContext* context, WPARAM vk, LPARAM, BOOL* eaten) override {
@@ -255,6 +315,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE OnCompositionTerminated(TfEditCookie, ITfComposition* comp) override {
         if (composition_.Get() == comp) {
+            unadvise_layout();
             composition_.Reset();
             context_.Reset();
             api_.lexora_reset(session_);
@@ -264,8 +325,9 @@ public:
     }
     HRESULT STDMETHODCALLTYPE OnInitDocumentMgr(ITfDocumentMgr*) override { return S_OK; }
     HRESULT STDMETHODCALLTYPE OnUninitDocumentMgr(ITfDocumentMgr*) override { return S_OK; }
-    HRESULT STDMETHODCALLTYPE OnSetFocus(ITfDocumentMgr*, ITfDocumentMgr*) override {
+    HRESULT STDMETHODCALLTYPE OnSetFocus(ITfDocumentMgr* focus, ITfDocumentMgr*) override {
         cancel_focus();
+        probe_focus_scope(focus);
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE OnPushContext(ITfContext*) override { return S_OK; }
@@ -273,15 +335,79 @@ public:
         if (context_.Get() == context) cancel_focus();
         return S_OK;
     }
+    HRESULT STDMETHODCALLTYPE OnLayoutChange(ITfContext* context, TfLayoutCode lcode,
+                                             ITfContextView* view) override {
+        if (lcode == TF_LC_CHANGE && context && view && composition_ &&
+            context_.Get() == context && popup_ && !popup_label_.empty()) {
+            try {
+                ComPtr<ITfTextInputProcessorEx> guard(this);
+                ComPtr<ITfContext> target(context);
+                request(context, client_, TF_ES_ASYNC | TF_ES_READ,
+                        [this, guard, target](TfEditCookie ec) {
+                            if (composition_ && context_.Get() == target.Get() && !popup_label_.empty()) {
+                                position_popup(target.Get(), ec);
+                            }
+                            return S_OK;
+                        });
+            } catch (...) {}
+        }
+        return S_OK;
+    }
 
 private:
     ~Tip() {
+        unadvise_layout();
         if (popup_) DestroyWindow(popup_);
+        if (popup_font_) DeleteObject(popup_font_);
         if (session_) api_.lexora_close(session_);
         --g_objects;
     }
 
+    void advise_layout(ITfContext* context) noexcept {
+        unadvise_layout();
+        if (!context) return;
+        ComPtr<ITfSource> source;
+        DWORD cookie = TF_INVALID_COOKIE;
+        if (SUCCEEDED(context->QueryInterface(IID_PPV_ARGS(&source))) &&
+            SUCCEEDED(source->AdviseSink(__uuidof(ITfTextLayoutSink),
+                                         static_cast<ITfTextLayoutSink*>(this), &cookie))) {
+            layout_source_ = std::move(source);
+            layout_cookie_ = cookie;
+        }
+    }
+
+    void unadvise_layout() noexcept {
+        if (layout_source_ && layout_cookie_ != TF_INVALID_COOKIE) {
+            layout_source_->UnadviseSink(layout_cookie_);
+        }
+        layout_cookie_ = TF_INVALID_COOKIE;
+        layout_source_.Reset();
+    }
+
+    void probe_focus_scope(ITfDocumentMgr* focus) noexcept {
+        if (!focus || !session_) return;
+        ComPtr<ITfContext> top;
+        if (FAILED(focus->GetTop(&top)) || !top) return;
+        if (input_disabled(top.Get())) {
+            scope_ = LEXORA_SENSITIVE;
+            api_.lexora_set_scope(session_, scope_);
+            return;
+        }
+        try {
+            ComPtr<ITfTextInputProcessorEx> guard(this);
+            request(top.Get(), client_, TF_ES_ASYNC | TF_ES_READ,
+                    [this, guard, top](TfEditCookie ec) {
+                        if (!session_ || composition_) return S_OK;
+                        scope_ = input_scope(top.Get(), ec);
+                        api_.lexora_set_scope(session_, scope_);
+                        return S_OK;
+                    });
+        } catch (...) {}
+    }
+
     void hide() {
+        popup_label_.clear();
+        has_caret_ = false;
         if (popup_) {
             SetWindowTextW(popup_, L"");
             ShowWindow(popup_, SW_HIDE);
@@ -292,6 +418,7 @@ private:
         if (session_) api_.lexora_reset(session_);
         scope_ = LEXORA_UNKNOWN;
         if (session_) api_.lexora_set_scope(session_, scope_);
+        unadvise_layout();
         hide();
         auto composition = std::move(composition_);
         auto context = std::move(context_);
@@ -304,6 +431,7 @@ private:
     }
 
     void clear_here(TfEditCookie ec) {
+        unadvise_layout();
         hide();
         auto composition = std::move(composition_);
         context_.Reset();
@@ -346,6 +474,7 @@ private:
             const auto text = read_text(api_, session_, LEXORA_COMMIT);
             const auto hr = text.empty() ? E_FAIL : replace(context, ec, text);
             if (SUCCEEDED(hr)) {
+                unadvise_layout();
                 auto composition = std::move(composition_);
                 context_.Reset();
                 if (composition) composition->EndComposition(ec);
@@ -383,6 +512,7 @@ private:
             auto hr = owner->StartComposition(ec, at.Get(), this, &composition_);
             if (FAILED(hr) || !composition_) return E_FAIL;
             context_ = context;
+            advise_layout(context);
         }
         ComPtr<ITfRange> range;
         auto hr = composition_->GetRange(&range);
@@ -398,16 +528,94 @@ private:
         return S_OK;
     }
 
-    void show_candidates(ITfContext* context, TfEditCookie ec, const lexora_state& state) {
-        hide();
-        if (!state.candidate_count || !composition_) return;
+    bool resolve_caret(ITfContext* context, TfEditCookie ec, RECT& caret) {
         ComPtr<ITfContextView> view;
         ComPtr<ITfRange> range;
-        RECT caret{};
+        if (FAILED(context->GetActiveView(&view)) || FAILED(composition_->GetRange(&range)))
+            return has_caret_ ? (caret = last_caret_, true) : false;
         BOOL clipped = FALSE;
-        if (FAILED(context->GetActiveView(&view)) || FAILED(composition_->GetRange(&range)) ||
-            FAILED(range->Collapse(ec, TF_ANCHOR_END)) ||
-            FAILED(view->GetTextExt(ec, range.Get(), &caret, &clipped)) || clipped) return;
+        ComPtr<ITfRange> end_range;
+        if (SUCCEEDED(range->Clone(&end_range)) &&
+            SUCCEEDED(end_range->Collapse(ec, TF_ANCHOR_END)) &&
+            SUCCEEDED(view->GetTextExt(ec, end_range.Get(), &caret, &clipped)) && !clipped) {
+            last_caret_ = caret;
+            has_caret_ = true;
+            return true;
+        }
+        clipped = FALSE;
+        if (SUCCEEDED(view->GetTextExt(ec, range.Get(), &caret, &clipped)) && !clipped) {
+            last_caret_ = caret;
+            has_caret_ = true;
+            return true;
+        }
+        if (has_caret_) {
+            caret = last_caret_;
+            return true;
+        }
+        RECT screen{};
+        if (SUCCEEDED(view->GetScreenExt(&screen)) && screen.right > screen.left &&
+            screen.bottom > screen.top) {
+            caret = {screen.left, screen.top, screen.left, screen.top};
+            return true;
+        }
+        return false;
+    }
+
+    HFONT apply_font_for_dpi(UINT dpi) {
+        if (popup_font_ && popup_dpi_ == dpi) {
+            SendMessageW(popup_, WM_SETFONT, reinterpret_cast<WPARAM>(popup_font_), FALSE);
+            return popup_font_;
+        }
+        HFONT next = CreateFontW(-MulDiv(10, static_cast<int>(dpi), 72), 0, 0, 0, FW_NORMAL,
+                                 FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                                 CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
+                                 L"Microsoft YaHei UI");
+        if (!next) {
+            HFONT fallback = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+            SendMessageW(popup_, WM_SETFONT, reinterpret_cast<WPARAM>(fallback), FALSE);
+            return fallback;
+        }
+        SendMessageW(popup_, WM_SETFONT, reinterpret_cast<WPARAM>(next), FALSE);
+        if (popup_font_) DeleteObject(popup_font_);
+        popup_font_ = next;
+        popup_dpi_ = dpi;
+        return popup_font_;
+    }
+
+    void position_popup(ITfContext* context, TfEditCookie ec) {
+        if (!popup_ || popup_label_.empty() || !composition_) return;
+        RECT caret{};
+        if (!resolve_caret(context, ec, caret)) return;
+        HMONITOR mon = MonitorFromRect(&caret, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO monitor{};
+        monitor.cbSize = sizeof(monitor);
+        if (!GetMonitorInfoW(mon, &monitor)) return;
+        auto dc = GetDC(popup_);
+        if (!dc) return;
+        const UINT dpi = monitor_dpi(mon, dc);
+        HFONT font = apply_font_for_dpi(dpi);
+        const auto previous = SelectObject(dc, font);
+        RECT measured{};
+        DrawTextW(dc, popup_label_.c_str(), -1, &measured, DT_CALCRECT | DT_NOPREFIX);
+        SelectObject(dc, previous);
+        ReleaseDC(popup_, dc);
+        const auto& area = monitor.rcWork;
+        const LONG pad_x = MulDiv(16, static_cast<int>(dpi), 96);
+        const LONG pad_y = MulDiv(8, static_cast<int>(dpi), 96);
+        const LONG width = std::min(measured.right + pad_x, area.right - area.left);
+        const LONG height = std::min(measured.bottom + pad_y, area.bottom - area.top);
+        const LONG x = std::clamp(caret.left, area.left, area.right - width);
+        const LONG y = std::clamp(caret.bottom + height <= area.bottom ? caret.bottom : caret.top - height,
+                                  area.top, area.bottom - height);
+        SetWindowPos(popup_, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        InvalidateRect(popup_, nullptr, TRUE);
+    }
+
+    void show_candidates(ITfContext* context, TfEditCookie ec, const lexora_state& state) {
+        if (!state.candidate_count || !composition_) {
+            hide();
+            return;
+        }
         if (!popup_) {
             popup_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, L"STATIC", L"",
                                      WS_POPUP | WS_BORDER | SS_NOPREFIX, 0, 0, 0, 0,
@@ -415,39 +623,31 @@ private:
         }
         if (!popup_) return;
         std::wstring label;
-        for (uint32_t i = 0; i < state.candidate_count; ++i)
-            label += L" " + std::to_wstring(i + 1) + L". " + read_text(api_, session_, LEXORA_CANDIDATE, i) + L" \r\n";
-        SetWindowTextW(popup_, label.c_str());
-        auto font = GetStockObject(DEFAULT_GUI_FONT);
-        SendMessageW(popup_, WM_SETFONT, reinterpret_cast<WPARAM>(font), FALSE);
-        auto dc = GetDC(popup_);
-        if (!dc) return;
-        const auto previous = SelectObject(dc, font);
-        RECT measured{};
-        DrawTextW(dc, label.c_str(), -1, &measured, DT_CALCRECT | DT_NOPREFIX);
-        SelectObject(dc, previous);
-        ReleaseDC(popup_, dc);
-        MONITORINFO monitor{};
-        monitor.cbSize = sizeof(monitor);
-        if (!GetMonitorInfoW(MonitorFromRect(&caret, MONITOR_DEFAULTTONEAREST), &monitor)) return;
-        const auto& area = monitor.rcWork;
-        const LONG width = std::min(measured.right + 16L, area.right - area.left);
-        const LONG height = std::min(measured.bottom + 4L, area.bottom - area.top);
-        const LONG x = std::clamp(caret.left, area.left, area.right - width);
-        const LONG y = std::clamp(caret.bottom + height <= area.bottom ? caret.bottom : caret.top - height,
-                                  area.top, area.bottom - height);
-        SetWindowPos(popup_, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        for (uint32_t i = 0; i < state.candidate_count; ++i) {
+            if (i > 0) label += L"\r\n";
+            label += L" " + std::to_wstring(i + 1) + L". " + read_text(api_, session_, LEXORA_CANDIDATE, i) + L" ";
+        }
+        popup_label_ = std::move(label);
+        SetWindowTextW(popup_, popup_label_.c_str());
+        position_popup(context, ec);
     }
 
     std::atomic<ULONG> refs_{1};
     TfClientId client_ = TF_CLIENTID_NULL;
     DWORD cookie_ = TF_INVALID_COOKIE;
+    DWORD layout_cookie_ = TF_INVALID_COOKIE;
     ComPtr<ITfThreadMgr> mgr_;
     ComPtr<ITfKeystrokeMgr> keys_;
     ComPtr<ITfSource> source_;
+    ComPtr<ITfSource> layout_source_;
     ComPtr<ITfContext> context_;
     ComPtr<ITfComposition> composition_;
     HWND popup_ = nullptr;
+    HFONT popup_font_ = nullptr;
+    UINT popup_dpi_ = 0;
+    std::wstring popup_label_;
+    RECT last_caret_{};
+    bool has_caret_ = false;
     DesktopApi api_;
     uint64_t session_ = 0;
     uint32_t scope_ = LEXORA_UNKNOWN;

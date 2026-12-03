@@ -89,8 +89,16 @@ HRESULT unregister_tsf() {
     }
     ComPtr<ITfCategoryMgr> categories;
     if (SUCCEEDED(CoCreateInstance(CLSID_TF_CategoryMgr, nullptr, CLSCTX_INPROC_SERVER,
-                                   IID_PPV_ARGS(&categories))))
-        categories->UnregisterCategory(kLexoraClsid, GUID_TFCAT_TIP_KEYBOARD, kLexoraClsid);
+                                   IID_PPV_ARGS(&categories)))) {
+        const GUID tip_categories[] = {
+            GUID_TFCAT_TIP_KEYBOARD,
+            GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
+            GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
+        };
+        for (const auto& category : tip_categories) {
+            categories->UnregisterCategory(kLexoraClsid, category, kLexoraClsid);
+        }
+    }
     return result;
 }
 
@@ -107,8 +115,15 @@ HRESULT register_tsf(const std::wstring& dll) {
     if (FAILED(hr)) return hr;
     hr = profiles->Register(kLexoraClsid);
     if (FAILED(hr)) return hr;
-    hr = categories->RegisterCategory(kLexoraClsid, GUID_TFCAT_TIP_KEYBOARD, kLexoraClsid);
-    if (FAILED(hr)) return hr;
+    const GUID tip_categories[] = {
+        GUID_TFCAT_TIP_KEYBOARD,
+        GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT,
+        GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT,
+    };
+    for (const auto& category : tip_categories) {
+        hr = categories->RegisterCategory(kLexoraClsid, category, kLexoraClsid);
+        if (FAILED(hr)) return hr;
+    }
     hr = profiles->AddLanguageProfile(kLexoraClsid, kLexoraLanguage, kLexoraProfile, kDisplayName,
                                       static_cast<ULONG>(std::size(kDisplayName) - 1), dll.c_str(),
                                       static_cast<ULONG>(dll.size()), 0);
