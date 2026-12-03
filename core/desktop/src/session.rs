@@ -185,12 +185,17 @@ impl Session {
                 self.reset();
                 self.chinese = !self.chinese;
             }
-            Key::Space | Key::Enter if self.candidates.is_empty() => {
+            Key::Enter => {
                 let raw = std::mem::take(&mut self.raw);
                 self.reset();
                 self.commit = Some(raw);
             }
-            Key::Space | Key::Enter => self.select(0)?,
+            Key::Space if self.candidates.is_empty() => {
+                let raw = std::mem::take(&mut self.raw);
+                self.reset();
+                self.commit = Some(raw);
+            }
+            Key::Space => self.select(0)?,
             Key::Choose(index) => self.select(index)?,
             Key::Previous => {
                 self.page -= 1;

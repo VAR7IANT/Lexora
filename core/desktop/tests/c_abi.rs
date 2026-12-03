@@ -87,6 +87,12 @@ fn abi_composes_and_applies_learning_only_after_opt_in_and_insertion() {
     type_code(session, "nihaoshijie");
     assert!(text(session, 2, 0).starts_with("你好"));
     key(session, 3, 0);
+
+    type_code(session, "nihao");
+    assert_eq!(key(session, 5, 0).flags & 6, 4);
+    assert_eq!(text(session, 3, 0), "nihao");
+    assert_eq!(lexora_finish_commit(session, 1), 0);
+
     assert_eq!(lexora_set_scope(session, 1), 0);
 
     type_code(session, "ni");
