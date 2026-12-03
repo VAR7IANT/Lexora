@@ -1,5 +1,6 @@
 #include "common.h"
 #include "candidate_window.h"
+#include "langbar.h"
 #include "runtime.h"
 
 #include <initguid.h>
@@ -265,7 +266,11 @@ public:
                 hr = source_->AdviseSink(__uuidof(ITfThreadMgrEventSink),
                                          static_cast<ITfThreadMgrEventSink*>(this), &cookie_);
             }
-            if (FAILED(hr)) Deactivate();
+            if (FAILED(hr)) {
+                Deactivate();
+                return hr;
+            }
+            add_langbar_button();
             return hr;
         } catch (...) {
             Deactivate();
@@ -274,6 +279,9 @@ public:
     }
     HRESULT STDMETHODCALLTYPE Deactivate() override {
         cancel_focus();
+        if (langbar_items_ && langbar_) langbar_items_->RemoveItem(langbar_.Get());
+        langbar_items_.Reset();
+        langbar_.Reset();
         if (source_ && cookie_ != TF_INVALID_COOKIE) source_->UnadviseSink(cookie_);
         if (keys_ && keys_advised_) keys_->UnadviseKeyEventSink(client_);
         cookie_ = TF_INVALID_COOKIE;
@@ -350,6 +358,8 @@ public:
     HRESULT STDMETHODCALLTYPE OnSetFocus(ITfDocumentMgr* focus, ITfDocumentMgr*) override {
         cancel_focus();
         probe_focus_scope(focus);
+        // Pick up a taskbar theme change the next time focus moves.
+        if (langbar_) langbar_->refresh();
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE OnPushContext(ITfContext*) override { return S_OK; }
@@ -386,6 +396,19 @@ private:
         hint_.destroy();
         if (session_) api_.lexora_close(session_);
         --g_objects;
+    }
+
+    // The taskbar input indicator shows this button's icon. Without it the
+    // indicator falls back to the colour profile icon, so a failure here is
+    // not a reason to refuse activation.
+    void add_langbar_button() noexcept {
+        ComPtr<ITfLangBarItemMgr> items;
+        if (FAILED(mgr_->QueryInterface(IID_PPV_ARGS(&items)))) return;
+        ComPtr<lexora_langbar::Button> button;
+        button.Attach(new (std::nothrow) lexora_langbar::Button);
+        if (!button || FAILED(items->AddItem(button.Get()))) return;
+        langbar_items_ = std::move(items);
+        langbar_ = std::move(button);
     }
 
     void advise_layout(ITfContext* context) noexcept {
@@ -694,6 +717,8 @@ private:
     ComPtr<ITfSource> layout_source_;
     ComPtr<ITfContext> context_;
     ComPtr<ITfComposition> composition_;
+    ComPtr<ITfLangBarItemMgr> langbar_items_;
+    ComPtr<lexora_langbar::Button> langbar_;
     lexora_ui::CandidateWindow popup_;
     lexora_ui::HintWindow hint_;
     RECT last_caret_{};

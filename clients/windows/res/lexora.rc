@@ -2,3 +2,8 @@
 // Resource ID 1 is the first icon group, so icon index 0 of either binary
 // resolves to it (the TSF language profile registers the DLL with index 0).
 1 ICON "lexora.ico"
+
+// Monochrome glyphs for the taskbar input indicator (src/langbar.h): 2 is the
+// dark glyph for a light taskbar, 3 the white glyph for a dark taskbar.
+2 ICON "lexora-tray-light.ico"
+3 ICON "lexora-tray-dark.ico"
