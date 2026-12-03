@@ -90,15 +90,16 @@ $Cxx = @('/nologo','/std:c++17','/utf-8','/EHsc','/O2','/MT','/DUNICODE','/D_UNI
 $Library = @('ole32.lib','oleaut32.lib','uuid.lib','advapi32.lib','user32.lib','gdi32.lib')
 Push-Location $BuildRoot
 try {
+    Exec 'rc.exe' @('/nologo', "/fo$BuildRoot\lexora.res", "$PSScriptRoot\res\lexora.rc")
     Exec 'cl.exe' ($Cxx + @('/LD', "$PSScriptRoot\src\tip.cpp", "$PSScriptRoot\src\register.cpp",
-        '/link', "/DEF:$PSScriptRoot\src\tip.def", "/OUT:$Payload\LexoraTip.dll") + $Library)
+        '/link', "/DEF:$PSScriptRoot\src\tip.def", "/OUT:$Payload\LexoraTip.dll", "$BuildRoot\lexora.res") + $Library)
     Exec 'cl.exe' ($Cxx + @("$PSScriptRoot\src\settings.cpp",
-        '/link','/SUBSYSTEM:WINDOWS',"/OUT:$Payload\LexoraSettings.exe") + $Library)
+        '/link','/SUBSYSTEM:WINDOWS',"/OUT:$Payload\LexoraSettings.exe", "$BuildRoot\lexora.res") + $Library)
     Exec 'cl.exe' ($Cxx + @("$PSScriptRoot\tests\probe.cpp",
         '/link',"/OUT:$BuildRoot\LexoraProbe.exe") + $Library)
 } finally { Pop-Location }
 Copy-Item "$PSScriptRoot\README.md" $Payload
-Exec "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" @("/DOutputDir=$Release","/DPayloadDir=$Payload","$PSScriptRoot\Lexora.iss")
+Exec "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" @("/DOutputDir=$Release","/DPayloadDir=$Payload","/DIconFile=$PSScriptRoot\res\lexora.ico","$PSScriptRoot\Lexora.iss")
 
 $Installer = "$Release\Lexora-0.1.0-alpha.1-windows-x64.exe"
 if ($Smoke) {

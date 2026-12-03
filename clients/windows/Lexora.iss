@@ -18,6 +18,8 @@ OutputBaseFilename=Lexora-{#AlphaVersion}-windows-x64
 Compression=lzma2
 SolidCompression=yes
 UninstallDisplayName=Lexora Alpha
+SetupIconFile={#IconFile}
+UninstallDisplayIcon={app}\LexoraSettings.exe,0
 ; TSF DLLs load into Explorer, Settings, browsers, and editors.
 ; Never ask Restart Manager to terminate host processes during upgrade.
 CloseApplications=no
