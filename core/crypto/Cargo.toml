@@ -13,7 +13,7 @@ workspace = true
 
 [dependencies]
 chacha20poly1305 = { version = "0.10", features = ["std"] }
-hkdf = "0.12"
+hkdf = "0.13"
 sha2.workspace = true
 argon2 = { version = "0.5", features = ["std"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
