@@ -1,4 +1,5 @@
 #include "common.h"
+#include "candidate_window.h"
 #include "runtime.h"
 
 #include <initguid.h>
@@ -25,26 +26,6 @@ bool is_modifier_key(WPARAM key) {
         default:
             return false;
     }
-}
-
-UINT monitor_dpi(HMONITOR monitor, HDC fallback_dc) {
-    using GetDpiForMonitorFn = HRESULT(WINAPI*)(HMONITOR, int, UINT*, UINT*);
-    static const auto get_dpi = []() -> GetDpiForMonitorFn {
-        // Shcore.dll is a Windows system DLL; load only from System32.
-        if (auto shcore = LoadLibraryExW(L"shcore.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) {
-            return reinterpret_cast<GetDpiForMonitorFn>(GetProcAddress(shcore, "GetDpiForMonitor"));
-        }
-        return nullptr;
-    }();
-    if (get_dpi && monitor) {
-        UINT x = 0;
-        UINT y = 0;
-        if (SUCCEEDED(get_dpi(monitor, 0 /* MDT_EFFECTIVE_DPI */, &x, &y)) && y >= 72) {
-            return y;
-        }
-    }
-    const int fallback = fallback_dc ? GetDeviceCaps(fallback_dc, LOGPIXELSY) : 96;
-    return fallback >= 72 ? static_cast<UINT>(fallback) : 96U;
 }
 
 Key map_key(WPARAM key) {
@@ -338,14 +319,17 @@ public:
     HRESULT STDMETHODCALLTYPE OnLayoutChange(ITfContext* context, TfLayoutCode lcode,
                                              ITfContextView* view) override {
         if (lcode == TF_LC_CHANGE && context && view && composition_ &&
-            context_.Get() == context && popup_ && !popup_label_.empty()) {
+            context_.Get() == context && popup_.has_content()) {
             try {
                 ComPtr<ITfTextInputProcessorEx> guard(this);
                 ComPtr<ITfContext> target(context);
                 request(context, client_, TF_ES_ASYNC | TF_ES_READ,
                         [this, guard, target](TfEditCookie ec) {
-                            if (composition_ && context_.Get() == target.Get() && !popup_label_.empty()) {
-                                position_popup(target.Get(), ec);
+                            if (composition_ && context_.Get() == target.Get() && popup_.has_content()) {
+                                RECT caret{};
+                                if (resolve_caret(target.Get(), ec, caret)) {
+                                    popup_.reposition(caret, MonitorFromRect(&caret, MONITOR_DEFAULTTONEAREST));
+                                }
                             }
                             return S_OK;
                         });
@@ -357,8 +341,7 @@ public:
 private:
     ~Tip() {
         unadvise_layout();
-        if (popup_) DestroyWindow(popup_);
-        if (popup_font_) DeleteObject(popup_font_);
+        popup_.destroy();
         if (session_) api_.lexora_close(session_);
         --g_objects;
     }
@@ -406,12 +389,8 @@ private:
     }
 
     void hide() {
-        popup_label_.clear();
         has_caret_ = false;
-        if (popup_) {
-            SetWindowTextW(popup_, L"");
-            ShowWindow(popup_, SW_HIDE);
-        }
+        popup_.hide();
     }
 
     void cancel_focus() noexcept {
@@ -492,7 +471,7 @@ private:
                 clear_here(ec);
                 return S_OK;
             }
-            show_candidates(context, ec, state);
+            show_candidates(context, ec, state, text);
             *eaten = TRUE;
         } else {
             clear_here(ec);
@@ -561,75 +540,27 @@ private:
         return false;
     }
 
-    HFONT apply_font_for_dpi(UINT dpi) {
-        if (popup_font_ && popup_dpi_ == dpi) {
-            SendMessageW(popup_, WM_SETFONT, reinterpret_cast<WPARAM>(popup_font_), FALSE);
-            return popup_font_;
-        }
-        HFONT next = CreateFontW(-MulDiv(10, static_cast<int>(dpi), 72), 0, 0, 0, FW_NORMAL,
-                                 FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                                 CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
-                                 L"Microsoft YaHei UI");
-        if (!next) {
-            HFONT fallback = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
-            SendMessageW(popup_, WM_SETFONT, reinterpret_cast<WPARAM>(fallback), FALSE);
-            return fallback;
-        }
-        SendMessageW(popup_, WM_SETFONT, reinterpret_cast<WPARAM>(next), FALSE);
-        if (popup_font_) DeleteObject(popup_font_);
-        popup_font_ = next;
-        popup_dpi_ = dpi;
-        return popup_font_;
-    }
-
-    void position_popup(ITfContext* context, TfEditCookie ec) {
-        if (!popup_ || popup_label_.empty() || !composition_) return;
-        RECT caret{};
-        if (!resolve_caret(context, ec, caret)) return;
-        HMONITOR mon = MonitorFromRect(&caret, MONITOR_DEFAULTTONEAREST);
-        MONITORINFO monitor{};
-        monitor.cbSize = sizeof(monitor);
-        if (!GetMonitorInfoW(mon, &monitor)) return;
-        auto dc = GetDC(popup_);
-        if (!dc) return;
-        const UINT dpi = monitor_dpi(mon, dc);
-        HFONT font = apply_font_for_dpi(dpi);
-        const auto previous = SelectObject(dc, font);
-        RECT measured{};
-        DrawTextW(dc, popup_label_.c_str(), -1, &measured, DT_CALCRECT | DT_NOPREFIX);
-        SelectObject(dc, previous);
-        ReleaseDC(popup_, dc);
-        const auto& area = monitor.rcWork;
-        const LONG pad_x = MulDiv(16, static_cast<int>(dpi), 96);
-        const LONG pad_y = MulDiv(8, static_cast<int>(dpi), 96);
-        const LONG width = std::min(measured.right + pad_x, area.right - area.left);
-        const LONG height = std::min(measured.bottom + pad_y, area.bottom - area.top);
-        const LONG x = std::clamp(caret.left, area.left, area.right - width);
-        const LONG y = std::clamp(caret.bottom + height <= area.bottom ? caret.bottom : caret.top - height,
-                                  area.top, area.bottom - height);
-        SetWindowPos(popup_, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        InvalidateRect(popup_, nullptr, TRUE);
-    }
-
-    void show_candidates(ITfContext* context, TfEditCookie ec, const lexora_state& state) {
+    void show_candidates(ITfContext* context, TfEditCookie ec, const lexora_state& state,
+                         const std::wstring& preedit) {
         if (!state.candidate_count || !composition_) {
             hide();
             return;
         }
-        if (!popup_) {
-            popup_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, L"STATIC", L"",
-                                     WS_POPUP | WS_BORDER | SS_NOPREFIX, 0, 0, 0, 0,
-                                     nullptr, nullptr, g_module, nullptr);
-        }
-        if (!popup_) return;
-        std::wstring label;
+        RECT caret{};
+        if (!resolve_caret(context, ec, caret)) return;
+        lexora_ui::CandidateModel model{};
+        model.preedit = preedit;
+        model.page = state.page;
+        model.has_prev = api_.lexora_would_handle(session_, LEXORA_PREVIOUS, 0) > 0;
+        model.has_next = api_.lexora_would_handle(session_, LEXORA_NEXT, 0) > 0;
+        model.is_private = private_;
+        model.vertical = read_setting(L"Layout") == 1;
+        model.theme = read_setting(L"Theme");
+        model.candidates.reserve(state.candidate_count);
         for (uint32_t i = 0; i < state.candidate_count; ++i) {
-            if (i > 0) label += L"\r\n";
-            label += L" " + std::to_wstring(i + 1) + L". " + read_text(api_, session_, LEXORA_CANDIDATE, i) + L" ";
+            model.candidates.push_back(read_text(api_, session_, LEXORA_CANDIDATE, i));
         }
-        popup_label_ = std::move(label);
-        SetWindowTextW(popup_, popup_label_.c_str());
-        position_popup(context, ec);
+        popup_.update(model, caret, MonitorFromRect(&caret, MONITOR_DEFAULTTONEAREST));
     }
 
     std::atomic<ULONG> refs_{1};
@@ -642,10 +573,7 @@ private:
     ComPtr<ITfSource> layout_source_;
     ComPtr<ITfContext> context_;
     ComPtr<ITfComposition> composition_;
-    HWND popup_ = nullptr;
-    HFONT popup_font_ = nullptr;
-    UINT popup_dpi_ = 0;
-    std::wstring popup_label_;
+    lexora_ui::CandidateWindow popup_;
     RECT last_caret_{};
     bool has_caret_ = false;
     DesktopApi api_;
