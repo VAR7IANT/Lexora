@@ -263,3 +263,39 @@ func TestJoinIsRateLimited(t *testing.T) {
 		t.Fatalf("第 6 次应限速 %d", last)
 	}
 }
+
+func TestHeadsReportsDeviceSeqLogIndexAndEpoch(t *testing.T) {
+	w := newWorld(t)
+	var h struct {
+		Devices  map[string]uint64 `json:"devices"`
+		LogIndex uint64            `json:"log_index"`
+		Epoch    *uint32           `json:"epoch"`
+	}
+	if c := w.do("GET", "/v1/heads", w.a.tok, nil, &h); c != http.StatusOK {
+		t.Fatalf("heads %d", c)
+	}
+	if len(h.Devices) != 0 || h.LogIndex != 0 || h.Epoch == nil || *h.Epoch != 0 {
+		t.Fatalf("新账户 heads 错误 %+v", h)
+	}
+	envs := []B64{w.a.envelope(w.acc, protocol.KindDelta), w.a.envelope(w.acc, protocol.KindDelta)}
+	w.do("POST", "/v1/envelopes", w.a.tok, map[string]any{"envelopes": envs}, nil)
+	if c := w.do("PUT", "/v1/keys/3", w.a.tok, map[string]any{"keys": map[string]B64{"recovery": rnd(72)}}, nil); c != http.StatusNoContent {
+		t.Fatalf("上传纪元密钥 %d", c)
+	}
+	b := newDev()
+	if c := w.appendEntry(w.a.tok, "add", b.pub, w.a); c != http.StatusOK {
+		t.Fatalf("追加日志 %d", c)
+	}
+	w.do("GET", "/v1/heads", w.a.tok, nil, &h)
+	if h.Devices[w.a.id().String()] != 2 || h.LogIndex != 1 || *h.Epoch != 3 {
+		t.Fatalf("heads 错误 %+v", h)
+	}
+	if c := w.do("GET", "/v1/heads", "", nil, nil); c != http.StatusUnauthorized {
+		t.Fatalf("无令牌应拒绝 %d", c)
+	}
+	// 恢复令牌可读取元数据。
+	rtok, _ := w.login(w.acc, w.r.id(), w.r.priv)
+	if c := w.do("GET", "/v1/heads", rtok, nil, &h); c != http.StatusOK {
+		t.Fatalf("恢复令牌读取 heads %d", c)
+	}
+}

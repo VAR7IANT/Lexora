@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 )
 
@@ -127,4 +128,53 @@ func (s *Store) LatestSnapshot(ctx context.Context, account []byte, kind byte) (
 		return r, ErrNotFound
 	}
 	return r, err
+}
+
+// Heads 汇总账户的公开同步元数据：各设备已保存的最大信封序号、设备日志最大序号
+// 与已上传封装密钥的最大纪元。客户端据此检测服务器回滚（§9）并决定要取回哪些纪元密钥。
+type Heads struct {
+	Devices  map[string]uint64
+	LogIndex uint64
+	Epoch    *uint32
+}
+
+// Heads 读取账户的同步元数据（单一读事务，保证各项一致）。
+func (s *Store) Heads(ctx context.Context, account []byte) (Heads, error) {
+	h := Heads{Devices: map[string]uint64{}}
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		var idx sql.NullInt64
+		if err := tx.QueryRowContext(ctx,
+			"SELECT MAX(idx) FROM device_log WHERE account = ?", account).Scan(&idx); err != nil {
+			return err
+		}
+		if !idx.Valid {
+			return ErrNotFound
+		}
+		h.LogIndex = uint64(idx.Int64)
+		var ep sql.NullInt64
+		if err := tx.QueryRowContext(ctx,
+			"SELECT MAX(epoch) FROM wrapped_keys WHERE account = ?", account).Scan(&ep); err != nil {
+			return err
+		}
+		if ep.Valid {
+			e := uint32(ep.Int64)
+			h.Epoch = &e
+		}
+		rows, err := tx.QueryContext(ctx,
+			"SELECT device, MAX(seq) FROM envelopes WHERE account = ? GROUP BY device", account)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var dev []byte
+			var seq int64
+			if err := rows.Scan(&dev, &seq); err != nil {
+				return err
+			}
+			h.Devices[hex.EncodeToString(dev)] = uint64(seq)
+		}
+		return rows.Err()
+	})
+	return h, err
 }

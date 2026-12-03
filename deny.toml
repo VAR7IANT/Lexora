@@ -20,6 +20,11 @@ allow = [
     "Zlib",
     "CC0-1.0",
 ]
+# rustls-platform-verifier 只在 wasm32 目标上依赖 webpki-root-certs（Mozilla 根证书数据），
+# Lexora 不构建 wasm32；桌面与移动目标使用系统证书库。只对这一个 crate 放行。
+exceptions = [
+    { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
+]
 
 [bans]
 multiple-versions = "warn"

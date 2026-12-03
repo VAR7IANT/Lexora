@@ -47,6 +47,9 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - if: hashFiles('Cargo.toml') != ''
         run: cargo test --workspace --locked
+      - if: hashFiles('Cargo.toml') != '' && runner.os == 'Linux'
+        name: 核心库无网络依赖
+        run: bash scripts/check-core-no-network.sh
       # 真实系统密钥库往返测试：macOS Keychain、Windows 凭据管理器。
       # Linux 运行器没有 Secret Service 会话，只跑模拟存储测试。
       - if: hashFiles('Cargo.toml') != '' && runner.os != 'Linux'
@@ -54,6 +57,22 @@ jobs:
         env:
           LEXORA_OS_KEYSTORE_TEST: "1"
         run: cargo test -p lexora-keystore --locked --test keystore os_store -- --nocapture
+
+  sync-e2e:
+    name: 同步端到端联调（Rust 代理 ↔ Go 服务器）
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: server/go.mod
+          cache: false
+      - name: 安装工具链
+        run: rustup show
+      - name: 构建服务器并运行端到端测试
+        run: bash scripts/e2e-sync.sh
 
   rime:
     name: librime 原生集成（Linux）
