@@ -28,6 +28,30 @@ bool is_modifier_key(WPARAM key) {
     }
 }
 
+bool is_english_punctuation_key(WPARAM key) {
+    const auto down = [](int vk) { return GetKeyState(vk) < 0; };
+    if (down(VK_CONTROL) || down(VK_MENU) || down(VK_LWIN) || down(VK_RWIN)) return false;
+    if (down(VK_SHIFT) && key >= '0' && key <= '9') return true;
+    switch (key) {
+        case VK_OEM_1:
+        case VK_OEM_PLUS:
+        case VK_OEM_COMMA:
+        case VK_OEM_MINUS:
+        case VK_OEM_PERIOD:
+        case VK_OEM_2:
+        case VK_OEM_3:
+        case VK_OEM_4:
+        case VK_OEM_5:
+        case VK_OEM_6:
+        case VK_OEM_7:
+        case VK_OEM_8:
+        case VK_OEM_102:
+            return true;
+        default:
+            return false;
+    }
+}
+
 Key map_key(WPARAM key) {
     const auto down = [](int vk) { return GetKeyState(vk) < 0; };
     if (down(VK_MENU) || down(VK_LWIN) || down(VK_RWIN)) return {};
@@ -274,7 +298,7 @@ public:
         try {
             BOOL accepted = FALSE;
             auto hr = request(context, client_, TF_ES_SYNC | TF_ES_READWRITE,
-                              [&](TfEditCookie ec) { return edit_key(context, ec, key, &accepted); });
+                              [&](TfEditCookie ec) { return edit_key(context, ec, vk, key, &accepted); });
             if (SUCCEEDED(hr)) *eaten = accepted;
         } catch (...) {
             cancel_focus();
@@ -417,7 +441,32 @@ private:
         if (composition) clear_composition(composition.Get(), ec);
     }
 
-    HRESULT edit_key(ITfContext* context, TfEditCookie ec, Key key, BOOL* eaten) {
+    void commit_for_english_punctuation(ITfContext* context, TfEditCookie ec) {
+        std::wstring committed;
+        for (int step = 0; step < 8; ++step) {
+            lexora_state state{};
+            if (api_.lexora_event(session_, LEXORA_SPACE, 0, &state) != LEXORA_OK) break;
+            if (state.flags & LEXORA_HAS_COMMIT) {
+                committed = read_text(api_, session_, LEXORA_COMMIT);
+                break;
+            }
+            if (!(state.flags & LEXORA_COMPOSING)) break;
+        }
+        if (!committed.empty() && SUCCEEDED(replace(context, ec, committed))) {
+            unadvise_layout();
+            auto composition = std::move(composition_);
+            context_.Reset();
+            if (composition) composition->EndComposition(ec);
+            hide();
+            api_.lexora_finish_commit(session_, 1);
+        } else {
+            api_.lexora_finish_commit(session_, 0);
+            api_.lexora_reset(session_);
+            clear_here(ec);
+        }
+    }
+
+    HRESULT edit_key(ITfContext* context, TfEditCookie ec, WPARAM vk, Key key, BOOL* eaten) {
         if (context_ && context_.Get() != context) cancel_focus();
         const auto field = input_scope(context, ec);
         const bool privacy = read_setting(L"Private") != 0;
@@ -432,8 +481,13 @@ private:
         api_.lexora_option(session_, LEXORA_LEARNING, read_setting(L"Learning") != 0);
         if (!key.kind || field == LEXORA_SENSITIVE) {
             if (composition_) {
-                api_.lexora_reset(session_);
-                clear_here(ec);
+                if (!key.kind && field != LEXORA_SENSITIVE && is_english_punctuation_key(vk)) {
+                    // Commit current top candidate, then let host receive pure ASCII English punctuation.
+                    commit_for_english_punctuation(context, ec);
+                } else {
+                    api_.lexora_reset(session_);
+                    clear_here(ec);
+                }
             }
             return S_OK;
         }

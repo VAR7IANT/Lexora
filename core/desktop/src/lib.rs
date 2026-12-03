@@ -3,6 +3,8 @@
 
 #[cfg(feature = "native")]
 mod abi;
+#[cfg(any(feature = "native", test))]
+mod english;
 #[cfg(feature = "native")]
 mod session;
 

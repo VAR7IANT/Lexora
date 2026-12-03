@@ -318,9 +318,20 @@ private:
         const int idx_gap = scale_px(5, dpi);
         const int row_gap = scale_px(6, dpi);
 
-        // Header badge (privacy indicator and/or pagination)
+        // Header badge (privacy indicator, EN hint, and/or pagination)
+        auto is_ascii_word = [](const std::wstring& s) {
+            if (s.empty()) return false;
+            for (wchar_t ch : s) {
+                if (ch < 0x20 || ch > 0x7E) return false;
+            }
+            return true;
+        };
         std::wstring badge;
         if (model_.is_private) badge += L"隐私";
+        if (!model_.candidates.empty() && is_ascii_word(model_.candidates[0])) {
+            if (!badge.empty()) badge += L" · ";
+            badge += L"EN";
+        }
         if (model_.has_prev || model_.has_next || model_.page > 0) {
             if (!badge.empty()) badge += L" · ";
             if (model_.has_prev) badge += L"‹ ";

@@ -4,6 +4,8 @@ use lexora_dictionary::{Entry, EntryKind, EntrySource, Hlc};
 use lexora_engine::{Engine, EngineError, FieldKind, InputContext, Query};
 use lexora_rime::{RimeEngine, MAX_CANDIDATES, MAX_INPUT_BYTES};
 
+use crate::english;
+
 const PAGE_SIZE: usize = 5;
 const MAX_MANUAL: usize = 256;
 const MAX_LEARNED: usize = 2048;
@@ -242,7 +244,9 @@ impl Session {
         let code = self.personalize().then(|| compact(&self.raw));
         let manual = code.as_ref().and_then(|code| self.manual.get(code));
         let frequencies = code.as_ref().and_then(|code| self.frequencies.get(code));
-        let ranked = manual.is_some() || frequencies.is_some();
+        let (english_front, english_after_first) = self.english_suggestions();
+        let has_english = !english_front.is_empty() || !english_after_first.is_empty();
+        let ranked = manual.is_some() || frequencies.is_some() || has_english;
         let native_offset = if ranked { 0 } else { offset };
         let native_limit = if ranked {
             MAX_CANDIDATES
@@ -270,19 +274,45 @@ impl Session {
                 native_index: None,
             }));
         }
+        for word in &english_front {
+            if !candidates.iter().any(|c| c.text == *word) {
+                candidates.push(Candidate {
+                    text: (*word).to_owned(),
+                    native_index: None,
+                });
+            }
+        }
         let mut native: Vec<_> = native
             .into_iter()
             .enumerate()
-            .filter(|(_, c)| !manual.is_some_and(|words| words.contains(&c.text)))
+            .filter(|(_, c)| {
+                !manual.is_some_and(|words| words.contains(&c.text))
+                    && !english_front.contains(&c.text.as_str())
+                    && !english_after_first.contains(&c.text.as_str())
+            })
             .collect();
         if let Some(counts) = frequencies {
             native
                 .sort_by_key(|(_, c)| std::cmp::Reverse(counts.get(&c.text).copied().unwrap_or(0)));
         }
-        candidates.extend(native.into_iter().map(|(index, candidate)| Candidate {
+        let mut native_iter = native.into_iter().map(|(index, candidate)| Candidate {
             text: candidate.text,
             native_index: Some(index),
-        }));
+        });
+        if !english_after_first.is_empty() {
+            if let Some(first_native) = native_iter.next() {
+                candidates.push(first_native);
+            }
+            for word in &english_after_first {
+                if !candidates.iter().any(|c| c.text == *word) {
+                    candidates.push(Candidate {
+                        text: (*word).to_owned(),
+                        native_index: None,
+                    });
+                }
+            }
+        }
+        candidates.extend(native_iter);
         self.remaining = candidates.len();
         self.candidates = candidates
             .into_iter()
@@ -290,6 +320,39 @@ impl Session {
             .take(PAGE_SIZE)
             .collect();
         Ok(())
+    }
+
+    fn english_suggestions(&self) -> (Vec<&'static str>, Vec<&'static str>) {
+        if self.segment_selected || self.raw.len() < 3 || self.raw.contains('\'') {
+            return (Vec::new(), Vec::new());
+        }
+        let matches = english::suggest(&self.raw, 3);
+        if matches.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
+        if english::is_valid_full_pinyin(&self.raw) {
+            // Keep Chinese candidate #1 intact; offer exact/prefix English hints right after it.
+            let hints = matches
+                .into_iter()
+                .filter(|&(_, tier)| tier <= 1)
+                .take(2)
+                .map(|(w, _)| w)
+                .collect();
+            return (Vec::new(), hints);
+        }
+        if self.raw.len() == 3 {
+            // For 3-letter non-pinyin inputs, only surface exact English words so
+            // 3-letter Chinese initials (e.g. srf/jsj/tsg) remain untouched.
+            let exact: Vec<_> = matches
+                .into_iter()
+                .filter(|&(_, tier)| tier == 0)
+                .map(|(w, _)| w)
+                .collect();
+            return (exact, Vec::new());
+        }
+        // Non-pinyin 4+ letter English word, prefix, or typo near-match: put front and center.
+        let front = matches.into_iter().map(|(w, _)| w).collect();
+        (front, Vec::new())
     }
 
     fn select(&mut self, index: usize) -> Result<(), EngineError> {

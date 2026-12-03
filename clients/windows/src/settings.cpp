@@ -121,7 +121,7 @@ LRESULT CALLBACK settings_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
             add_ctrl(window, L"STATIC", L"Lexora 拼音设置", SS_LEFT,
                      m, y, cw, spx(28, ui->dpi), ui->title_font);
             y += spx(28, ui->dpi);
-            add_ctrl(window, L"STATIC", L"修改立即保存，并在下一次按键时生效。Ctrl+空格 切换中英文。",
+            add_ctrl(window, L"STATIC", L"立即生效 · 标点始终为英文半角 · Ctrl+空格 切中英文",
                      SS_LEFT, m, y, cw, spx(20, ui->dpi), ui->caption_font, kStatus);
             y += spx(30, ui->dpi);
 
