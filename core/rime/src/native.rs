@@ -28,7 +28,8 @@ unsafe extern "C" {
     fn lexora_rime_start(bundle: *const c_char, disabled_dir: *const c_char) -> *const c_char;
     fn lexora_rime_open_session() -> usize;
     fn lexora_rime_close_session(session: usize);
-    fn lexora_rime_input(session: usize, input: *const c_char) -> c_int;
+    fn lexora_rime_input(session: usize, input: *const c_char, reset: c_int) -> c_int;
+    fn lexora_rime_preedit(session: usize, visit: TextVisitor, output: *mut c_void) -> c_int;
     fn lexora_rime_candidates(
         session: usize,
         offset: c_int,
@@ -141,6 +142,33 @@ impl RimeEngine {
         })
     }
 
+    /// 更新活动组字，保留仍与输入串匹配的已选片段。
+    pub fn update_composition(&mut self, query: &Query<'_>) -> Result<Vec<Candidate>, EngineError> {
+        self.query(query, false)
+    }
+
+    pub fn preedit(&mut self) -> Result<Option<String>, EngineError> {
+        let Some(session) = self.session else {
+            return Ok(None);
+        };
+        let _guard = runtime()?;
+        let mut text = None;
+        // SAFETY: The mutex protects the live session and the native visitor
+        // borrows this Option<String> only for the duration of the call.
+        let result = unsafe {
+            lexora_rime_preedit(
+                session.get(),
+                copy_commit,
+                std::ptr::from_mut(&mut text).cast(),
+            )
+        };
+        if result == 0 {
+            self.close_locked();
+            return Err(EngineError::Backend("librime 组字读取失败"));
+        }
+        Ok(text)
+    }
+
     /// 从零基偏移量读取当前组字的候选页。分段选词后从页首重新读取。
     pub fn candidate_page(
         &mut self,
@@ -198,17 +226,7 @@ impl RimeEngine {
         self.page_len = 0;
         self.context = None;
     }
-}
-
-impl Engine for RimeEngine {
-    fn info(&self) -> EngineInfo {
-        EngineInfo {
-            name: "librime",
-            version: self.version.clone(),
-        }
-    }
-
-    fn candidates(&mut self, query: &Query<'_>) -> Result<Vec<Candidate>, EngineError> {
+    fn query(&mut self, query: &Query<'_>, reset: bool) -> Result<Vec<Candidate>, EngineError> {
         let _guard = runtime()?;
         self.page_len = 0;
         if !query.context.field.wants_chinese() || query.input.is_empty() {
@@ -236,7 +254,7 @@ impl Engine for RimeEngine {
             .session
             .ok_or(EngineError::NotReady("librime 无法打开离线方案"))?;
         // SAFETY: Session access is exclusive. librime copies this live C string.
-        if unsafe { lexora_rime_input(session.get(), input.as_ptr()) } == 0 {
+        if unsafe { lexora_rime_input(session.get(), input.as_ptr(), i32::from(reset)) } == 0 {
             self.close_locked();
             return Err(EngineError::Backend("librime 组字失败"));
         }
@@ -246,6 +264,19 @@ impl Engine for RimeEngine {
         self.page_start = 0;
         self.page_len = candidates.len();
         Ok(candidates)
+    }
+}
+
+impl Engine for RimeEngine {
+    fn info(&self) -> EngineInfo {
+        EngineInfo {
+            name: "librime",
+            version: self.version.clone(),
+        }
+    }
+
+    fn candidates(&mut self, query: &Query<'_>) -> Result<Vec<Candidate>, EngineError> {
+        self.query(query, true)
     }
 
     fn reset(&mut self) {

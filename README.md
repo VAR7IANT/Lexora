@@ -59,6 +59,7 @@ cargo test --workspace        # Rust 核心
 ```
 
 离线原生引擎和基准命令见 [librime 开发说明](core/rime/README.md)。
+桌面 Alpha 的安装及验收见 [Windows](clients/windows/README.md) 和 [macOS](clients/macos/README.md)。
 各平台前端的构建方式见对应 `clients/<平台>/README.md`。
 
 ## 许可证

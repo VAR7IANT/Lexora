@@ -927,6 +927,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "lexora-desktop"
+version = "0.1.0"
+dependencies = [
+ "lexora-dictionary",
+ "lexora-engine",
+ "lexora-rime",
+ "tempfile",
+]
+
+[[package]]
 name = "lexora-dictionary"
 version = "0.1.0"
 dependencies = [
