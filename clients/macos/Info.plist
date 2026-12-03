@@ -7,6 +7,7 @@
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleName</key><string>Lexora Alpha</string>
   <key>CFBundleExecutable</key><string>Lexora</string>
+  <key>CFBundleIconFile</key><string>Lexora</string>
   <key>CFBundleShortVersionString</key><string>0.1.0</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
@@ -14,6 +15,8 @@
   <key>InputMethodConnectionName</key><string>LexoraAlpha_Connection</string>
   <key>InputMethodServerControllerClass</key><string>LexoraInputController</string>
   <key>TISInputSourceID</key><string>org.lexora.inputmethod.alpha</string>
+  <key>tsInputMethodIconFileKey</key><string>menu.pdf</string>
+  <key>TISIconIsTemplate</key><true/>
   <key>TISIntendedLanguage</key><string>zh-Hans</string>
   <key>TISInputSourceLanguages</key><array><string>zh-Hans</string></array>
 </dict>

@@ -268,6 +268,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     klass.lpfnWndProc = settings_proc;
     klass.hbrBackground = nullptr;
     klass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    klass.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(1));
     if (!RegisterClassW(&klass)) return 1;
     auto window = CreateWindowExW(WS_EX_CONTROLPARENT, klass.lpszClassName, L"Lexora 设置",
                                   WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,

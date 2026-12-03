@@ -68,6 +68,7 @@ clang -fobjc-arc -framework Cocoa -framework Carbon -framework InputMethodKit \
       -Wl,-rpath,@executable_path/../Frameworks \
       "$repo/clients/macos/src/main.m" -o "$bundle/Contents/MacOS/Lexora"
 cp "$repo/clients/macos/Info.plist" "$bundle/Contents/Info.plist"
+cp "$repo/clients/macos/Resources/Lexora.icns" "$repo/clients/macos/Resources/menu.pdf" "$bundle/Contents/Resources/"
 plutil -lint "$bundle/Contents/Info.plist"
 codesign --force --sign - "$frameworks/librime.1.dylib"
 codesign --force --sign - "$core"
