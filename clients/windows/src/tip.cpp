@@ -139,7 +139,23 @@ ComPtr<ITfRange> selection(ITfContext* context, TfEditCookie ec) {
     return range;
 }
 
-uint32_t input_scope(ITfContext* context, TfEditCookie ec) {
+bool is_password_scope(InputScope scope) {
+    switch (scope) {
+        case IS_PASSWORD:
+        case IS_NUMERIC_PASSWORD:
+        case IS_NUMERIC_PIN:
+        case IS_ALPHANUMERIC_PIN:
+        case IS_ALPHANUMERIC_PIN_SET:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// `password` is set only when the app marks the field as a password or PIN box;
+// such fields are always treated as sensitive.
+uint32_t input_scope(ITfContext* context, TfEditCookie ec, bool* password = nullptr) {
+    if (password) *password = false;
     if (input_disabled(context)) return LEXORA_SENSITIVE;
     ComPtr<ITfReadOnlyProperty> property;
     auto range = selection(context, ec);
@@ -175,6 +191,7 @@ uint32_t input_scope(ITfContext* context, TfEditCookie ec) {
                     break;
                 default:
                     saw_sensitive = true;
+                    if (password && is_password_scope(list[i])) *password = true;
                     break;
             }
             if (saw_sensitive) break;
@@ -366,6 +383,7 @@ private:
     ~Tip() {
         unadvise_layout();
         popup_.destroy();
+        hint_.destroy();
         if (session_) api_.lexora_close(session_);
         --g_objects;
     }
@@ -405,8 +423,10 @@ private:
             request(top.Get(), client_, TF_ES_ASYNC | TF_ES_READ,
                     [this, guard, top](TfEditCookie ec) {
                         if (!session_ || composition_) return S_OK;
-                        scope_ = input_scope(top.Get(), ec);
+                        bool password = false;
+                        scope_ = input_scope(top.Get(), ec, &password);
                         api_.lexora_set_scope(session_, scope_);
+                        note_password_field(top.Get(), ec, password);
                         return S_OK;
                     });
         } catch (...) {}
@@ -420,6 +440,8 @@ private:
     void cancel_focus() noexcept {
         if (session_) api_.lexora_reset(session_);
         scope_ = LEXORA_UNKNOWN;
+        in_password_ = false;
+        hint_.hide();
         if (session_) api_.lexora_set_scope(session_, scope_);
         unadvise_layout();
         hide();
@@ -468,7 +490,9 @@ private:
 
     HRESULT edit_key(ITfContext* context, TfEditCookie ec, WPARAM vk, Key key, BOOL* eaten) {
         if (context_ && context_.Get() != context) cancel_focus();
-        const auto field = input_scope(context, ec);
+        bool password = false;
+        const auto field = input_scope(context, ec, &password);
+        note_password_field(context, ec, password);
         const bool privacy = read_setting(L"Private") != 0;
         const DWORD clear = read_setting(L"ClearGeneration");
         if (field != scope_ || privacy != private_ || clear != clear_generation_) clear_here(ec);
@@ -531,7 +555,44 @@ private:
             clear_here(ec);
             *eaten = TRUE;
         }
+        if (key.kind == LEXORA_TOGGLE && read_setting(L"ModeHint") != 0) {
+            RECT caret{};
+            if (selection_rect(context, ec, caret)) {
+                hint_.show_mode((state.flags & LEXORA_CHINESE) != 0, caret, read_setting(L"Theme"));
+            }
+        }
         return S_OK;
+    }
+
+    // Screen rectangle of the insertion point, for hints shown outside a composition.
+    static bool selection_rect(ITfContext* context, TfEditCookie ec, RECT& out) {
+        ComPtr<ITfContextView> view;
+        auto range = selection(context, ec);
+        if (!range || FAILED(context->GetActiveView(&view)) || !view) return false;
+        BOOL clipped = FALSE;
+        RECT rc{};
+        if (SUCCEEDED(range->Collapse(ec, TF_ANCHOR_END)) &&
+            SUCCEEDED(view->GetTextExt(ec, range.Get(), &rc, &clipped)) && !clipped &&
+            (rc.right > rc.left || rc.bottom > rc.top)) {
+            out = rc;
+            return true;
+        }
+        return false;
+    }
+
+    // Shows "安全输入框" once when focus lands in a field the app marks as a
+    // password or PIN box. Nothing typed there is composed or recorded.
+    void note_password_field(ITfContext* context, TfEditCookie ec, bool password) {
+        if (!password) {
+            in_password_ = false;
+            return;
+        }
+        if (in_password_) return;
+        in_password_ = true;
+        RECT caret{};
+        if (selection_rect(context, ec, caret)) {
+            hint_.show_notice(L"安全输入框 · 已暂停中文，直接输入英文", caret, read_setting(L"Theme"));
+        }
     }
 
     HRESULT replace(ITfContext* context, TfEditCookie ec, const std::wstring& text) {
@@ -610,6 +671,12 @@ private:
         model.is_private = private_;
         model.vertical = read_setting(L"Layout") == 1;
         model.theme = read_setting(L"Theme");
+        model.key_hint = read_setting(L"KeyHintOff") == 0;
+        switch (read_setting(L"FontScale")) {
+            case 1: model.font_percent = 90; break;
+            case 2: model.font_percent = 120; break;
+            default: model.font_percent = 100; break;
+        }
         model.candidates.reserve(state.candidate_count);
         for (uint32_t i = 0; i < state.candidate_count; ++i) {
             model.candidates.push_back(read_text(api_, session_, LEXORA_CANDIDATE, i));
@@ -628,6 +695,7 @@ private:
     ComPtr<ITfContext> context_;
     ComPtr<ITfComposition> composition_;
     lexora_ui::CandidateWindow popup_;
+    lexora_ui::HintWindow hint_;
     RECT last_caret_{};
     bool has_caret_ = false;
     DesktopApi api_;
@@ -635,6 +703,7 @@ private:
     uint32_t scope_ = LEXORA_UNKNOWN;
     bool keys_advised_ = false;
     bool private_ = false;
+    bool in_password_ = false;
     DWORD clear_generation_ = 0;
 };
 }  // namespace
