@@ -2,9 +2,10 @@
 resolver = "2"
 members = [
     "core/crypto",
-    "core/dictionary",
     "core/desktop",
+    "core/dictionary",
     "core/engine",
+    "core/keystore",
     "core/rime",
     "core/storage",
     "core/sync",
