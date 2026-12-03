@@ -85,7 +85,7 @@ try {
 } finally { Pop-Location }
 Copy-Item "$env:CARGO_TARGET_DIR\x86_64-pc-windows-msvc\release\lexora_desktop.dll" $Payload
 
-$Cxx = @('/nologo','/std:c++17','/utf-8','/EHsc','/O2','/MT','/DUNICODE','/D_UNICODE',
+$Cxx = @('/nologo','/std:c++17','/utf-8','/EHsc','/O2','/MT','/W4','/WX','/DUNICODE','/D_UNICODE',
          "/I$Repo\core\desktop\include", "/I$PSScriptRoot\src")
 $Library = @('ole32.lib','oleaut32.lib','uuid.lib','advapi32.lib','user32.lib','gdi32.lib')
 Push-Location $BuildRoot
