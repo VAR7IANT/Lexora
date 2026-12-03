@@ -122,7 +122,9 @@ struct Ui {
     std::wstring status;
     int status_page = -1;
     RECT status_rc{};
-    int content_height = 0;
+    int content_height = 0;  // tallest page, used to size the window
+    int page_height = 0;     // the open page, for scrolling
+    int scroll = 0;          // content scroll offset in pixels
     lexora_ui::CandidateWindow preview;
 };
 
@@ -332,7 +334,7 @@ void create_controls(Ui& ui) {
     for (size_t i = 0; i < ui.controls.size(); ++i) {
         auto& ctl = ui.controls[i];
         const auto id = static_cast<INT_PTR>(kFirstId + static_cast<UINT>(i));
-        ctl.hwnd = CreateWindowExW(0, L"BUTTON", ctl.label.c_str(), WS_CHILD | WS_TABSTOP | BS_OWNERDRAW, 0, 0, 0, 0,
+        ctl.hwnd = CreateWindowExW(0, L"BUTTON", ctl.label.c_str(), WS_CHILD | WS_TABSTOP | BS_OWNERDRAW | BS_NOTIFY, 0, 0, 0, 0,
                                    ui.hwnd, reinterpret_cast<HMENU>(id), GetModuleHandleW(nullptr), nullptr);
         if (ctl.hwnd && !ctl.enabled) EnableWindow(ctl.hwnd, FALSE);
     }
@@ -392,7 +394,7 @@ void make_fonts(Ui& ui) {
 constexpr int kNavWidth = 232;
 constexpr int kClientWidth = 940;
 
-void layout(Ui& ui) {
+void layout_once(Ui& ui) {
     const UINT d = ui.dpi;
     const auto s = [d](int v) { return spx(v, d); };
 
@@ -412,7 +414,8 @@ void layout(Ui& ui) {
     int tallest = static_cast<int>(ui.status_panel.bottom) + s(16);
 
     for (int p = 0; p < kPageCount; ++p) {
-        int y = s(12) + s(48);  // page title above
+        const int offset = p == ui.page ? ui.scroll : 0;  // only the open page scrolls
+        int y = s(12) + s(48) - offset;  // page title above
         for (auto& row : ui.rows) {
             if (row.page != p) continue;
             int h = s(56);
@@ -443,7 +446,9 @@ void layout(Ui& ui) {
             ui.status_rc = {x0 + s(4), y, x1, y + s(24)};
             y += s(32);
         }
-        tallest = std::max(tallest, y + s(12));
+        const int bottom = y + offset + s(12);
+        if (p == ui.page) ui.page_height = bottom;
+        tallest = std::max(tallest, bottom);
     }
     ui.content_height = tallest;
 
@@ -463,6 +468,54 @@ void layout(Ui& ui) {
     if (batch) EndDeferWindowPos(batch);
 }
 
+int client_height(const Ui& ui) {
+    RECT client{};
+    GetClientRect(ui.hwnd, &client);
+    return static_cast<int>(client.bottom - client.top);
+}
+
+// Lays out the open page at the current scroll offset, keeps the offset in range and
+// shows the vertical scroll bar only when the page is taller than the window.
+void layout(Ui& ui) {
+    layout_once(ui);
+    const int view = client_height(ui);
+    const int max_scroll = std::max(0, ui.page_height - view);
+    const int clamped = std::clamp(ui.scroll, 0, max_scroll);
+    if (clamped != ui.scroll) {
+        ui.scroll = clamped;
+        layout_once(ui);
+    }
+    SCROLLINFO si{};
+    si.cbSize = sizeof(si);
+    si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+    si.nMin = 0;
+    si.nMax = std::max(0, ui.page_height - 1);
+    si.nPage = static_cast<UINT>(std::max(0, view));
+    si.nPos = ui.scroll;
+    SetScrollInfo(ui.hwnd, SB_VERT, &si, TRUE);
+}
+
+void scroll_to(Ui& ui, int offset) {
+    const int before = ui.scroll;
+    ui.scroll = offset;
+    layout(ui);
+    if (ui.scroll != before) RedrawWindow(ui.hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+}
+
+// Keyboard focus on a control below or above the visible area scrolls it into view.
+void reveal(Ui& ui, size_t index) {
+    if (index >= ui.controls.size()) return;
+    const Control& ctl = ui.controls[index];
+    if (ctl.page < 0) return;
+    const int margin = spx(12, ui.dpi);
+    const int view = client_height(ui);
+    if (ctl.rc.top < margin) {
+        scroll_to(ui, ui.scroll + static_cast<int>(ctl.rc.top) - margin);
+    } else if (ctl.rc.bottom > view - margin) {
+        scroll_to(ui, ui.scroll + static_cast<int>(ctl.rc.bottom) - (view - margin));
+    }
+}
+
 void fit_window(Ui& ui) {
     layout(ui);
     RECT target{0, 0, spx(kClientWidth, ui.dpi), ui.content_height};
@@ -479,8 +532,23 @@ void fit_window(Ui& ui) {
     } else {
         AdjustWindowRectEx(&target, style, FALSE, ex);
     }
-    SetWindowPos(ui.hwnd, nullptr, 0, 0, target.right - target.left, target.bottom - target.top,
-                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    int width = target.right - target.left;
+    int height = target.bottom - target.top;
+    RECT current{};
+    GetWindowRect(ui.hwnd, &current);
+    int left = current.left;
+    int top = current.top;
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(MonitorFromWindow(ui.hwnd, MONITOR_DEFAULTTONEAREST), &mi)) {
+        // Never taller or wider than the work area; the page scrolls instead.
+        const RECT& work = mi.rcWork;
+        width = std::min(width, static_cast<int>(work.right - work.left));
+        height = std::min(height, static_cast<int>(work.bottom - work.top));
+        left = std::clamp(left, static_cast<int>(work.left), static_cast<int>(work.right) - width);
+        top = std::clamp(top, static_cast<int>(work.top), static_cast<int>(work.bottom) - height);
+    }
+    SetWindowPos(ui.hwnd, nullptr, left, top, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
     layout(ui);
 }
 
@@ -706,7 +774,8 @@ void paint(Ui& ui, HDC target) {
 
     // Text pass
     const int x0 = s(kNavWidth + 20);
-    draw_line_text(dc, ui.title, c.text, kPageNames[ui.page], RECT{x0, s(10), x0 + s(600), s(50)});
+    draw_line_text(dc, ui.title, c.text, kPageNames[ui.page],
+                   RECT{x0, s(10) - ui.scroll, x0 + s(600), s(50) - ui.scroll});
     draw_line_text(dc, ui.caption, c.sub, L"当前状态",
                    RECT{sx, ui.status_panel.top + s(10), ui.status_panel.right - s(8), ui.status_panel.top + s(30)});
     sy = static_cast<int>(ui.status_panel.top) + s(36);
@@ -867,6 +936,7 @@ void on_click(Ui& ui, size_t index) {
     switch (ctl.kind) {
         case Kind::Nav:
             ui.page = static_cast<int>(ctl.value);
+            ui.scroll = 0;
             layout(ui);
             break;
         case Kind::Segment:
@@ -936,6 +1006,43 @@ LRESULT CALLBACK settings_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
                 refresh(*ui);
             }
             break;
+        case WM_SIZE:
+            if (ui && !ui->controls.empty()) {
+                layout(*ui);
+                RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+            }
+            break;
+        case WM_VSCROLL:
+            if (ui) {
+                const int line = spx(48, ui->dpi);
+                const int view = client_height(*ui);
+                int target = ui->scroll;
+                switch (LOWORD(wp)) {
+                    case SB_LINEUP: target -= line; break;
+                    case SB_LINEDOWN: target += line; break;
+                    case SB_PAGEUP: target -= view; break;
+                    case SB_PAGEDOWN: target += view; break;
+                    case SB_TOP: target = 0; break;
+                    case SB_BOTTOM: target = ui->page_height; break;
+                    case SB_THUMBTRACK:
+                    case SB_THUMBPOSITION: {
+                        SCROLLINFO si{};
+                        si.cbSize = sizeof(si);
+                        si.fMask = SIF_TRACKPOS;
+                        if (GetScrollInfo(window, SB_VERT, &si)) target = si.nTrackPos;
+                        break;
+                    }
+                    default: break;
+                }
+                scroll_to(*ui, target);
+            }
+            return 0;
+        case WM_MOUSEWHEEL:
+            if (ui) {
+                const int delta = GET_WHEEL_DELTA_WPARAM(wp);
+                scroll_to(*ui, ui->scroll - MulDiv(delta, spx(48, ui->dpi), WHEEL_DELTA));
+            }
+            return 0;
         case WM_ACTIVATE:
             // Another copy of this window may have changed a setting; repaint from the registry.
             if (ui && LOWORD(wp) != WA_INACTIVE) refresh(*ui);
@@ -960,6 +1067,10 @@ LRESULT CALLBACK settings_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
             const UINT id = LOWORD(wp);
             if (ui && id >= kFirstId && (code == BN_CLICKED || code == BN_DOUBLECLICKED)) {
                 on_click(*ui, static_cast<size_t>(id - kFirstId));
+                return 0;
+            }
+            if (ui && id >= kFirstId && code == BN_SETFOCUS) {
+                reveal(*ui, static_cast<size_t>(id - kFirstId));
                 return 0;
             }
             break;
@@ -991,7 +1102,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     klass.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(1));
     if (!RegisterClassW(&klass)) return 1;
     auto window = CreateWindowExW(WS_EX_CONTROLPARENT, klass.lpszClassName, kAppTitle,
-                                  WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN,
+                                  WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN | WS_VSCROLL,
                                   CW_USEDEFAULT, CW_USEDEFAULT, 960, 640, nullptr, nullptr, instance, &ui);
     if (!window) return 1;
     ShowWindow(window, show);
