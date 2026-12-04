@@ -7,6 +7,8 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <string_view>
+#include <optional>
 #include <vector>
 
 namespace lexora_learning {
@@ -76,12 +78,15 @@ inline bool is_learnable_cjk(const std::wstring& text) {
 
 inline bool is_learnable_english(const std::wstring& text) {
     if (text.size() < 3 || text.size() > 24) return false;
+    std::string ascii;
     for (wchar_t ch : text) {
-        const bool lower = ch >= L'a' && ch <= L'z';
-        const bool upper = ch >= L'A' && ch <= L'Z';
-        if (!lower && !upper) return false;
+        if (ch < L'a' || ch > L'z') return false;
+        ascii.push_back(static_cast<char>(ch));
     }
-    return true;
+    static constexpr std::string_view words[] = {
+#include "learning_words.inc"
+    };
+    return std::binary_search(std::begin(words), std::end(words), std::string_view(ascii));
 }
 
 inline bool is_learnable_word(const std::wstring& text) {
@@ -249,6 +254,7 @@ inline bool read_file_bytes(const std::wstring& path, std::vector<uint8_t>& out)
     LARGE_INTEGER sz{};
     if (!GetFileSizeEx(f, &sz) || sz.QuadPart <= 0 || static_cast<size_t>(sz.QuadPart) > kMaxBlobBytes) {
         CloseHandle(f);
+        SetLastError(ERROR_INVALID_DATA);
         return false;
     }
     out.resize(static_cast<size_t>(sz.QuadPart));
@@ -257,6 +263,7 @@ inline bool read_file_bytes(const std::wstring& path, std::vector<uint8_t>& out)
     CloseHandle(f);
     if (!ok || got != out.size()) {
         out.clear();
+        SetLastError(ERROR_READ_FAULT);
         return false;
     }
     return true;
@@ -265,14 +272,19 @@ inline bool read_file_bytes(const std::wstring& path, std::vector<uint8_t>& out)
 inline bool write_file_atomic(const std::wstring& dir, const std::wstring& path,
                               const std::vector<uint8_t>& data) {
     if (!CreateDirectoryW(dir.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) return false;
-    const std::wstring tmp = path + L".tmp";
-    HANDLE f = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+    GUID unique{};
+    if (FAILED(CoCreateGuid(&unique))) return false;
+    wchar_t suffix[40]{};
+    if (!StringFromGUID2(unique, suffix, 40)) return false;
+    const std::wstring tmp = path + suffix + L".tmp";
+    HANDLE f = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
                            FILE_ATTRIBUTE_NORMAL, nullptr);
     if (f == INVALID_HANDLE_VALUE) return false;
     DWORD written = 0;
     const BOOL ok = WriteFile(f, data.data(), static_cast<DWORD>(data.size()), &written, nullptr);
+    const BOOL flushed = ok && written == data.size() && FlushFileBuffers(f);
     CloseHandle(f);
-    if (!ok || written != data.size()) {
+    if (!flushed) {
         DeleteFileW(tmp.c_str());
         return false;
     }
@@ -295,7 +307,8 @@ inline bool parse_entries(const std::vector<uint8_t>& plain, std::vector<Entry>&
     if (!read_pod(plain, pos, count) || count > kMaxEntries) return false;
     if (!read_pod(plain, pos, reserved)) return false;
 
-    entries.reserve(count);
+    std::vector<Entry> parsed;
+    parsed.reserve(count);
     for (uint32_t i = 0; i < count; ++i) {
         uint16_t code_len = 0;
         uint16_t word_len = 0;
@@ -316,8 +329,10 @@ inline bool parse_entries(const std::vector<uint8_t>& plain, std::vector<Entry>&
         if (!read_pod(plain, pos, e.first_seen_ms)) return false;
         if (!read_pod(plain, pos, e.last_seen_ms)) return false;
         if (e.code.empty() || !is_learnable_word(e.word) || e.count == 0) continue;
-        entries.push_back(std::move(e));
+        parsed.push_back(std::move(e));
     }
+    if (pos != plain.size() || reserved != 0) return false;
+    entries = std::move(parsed);
     return true;
 }
 
@@ -363,16 +378,21 @@ inline std::vector<uint8_t> serialize_entries(const std::vector<Entry>& entries)
     return plain;
 }
 
-inline void load_unlocked(std::vector<Entry>& entries) {
+// Missing is empty; every other read/decryption/format failure must block writes.
+inline bool load_unlocked(std::vector<Entry>& entries) {
     entries.clear();
     const auto path = store_path();
-    if (path.empty()) return;
+    if (path.empty()) return false;
     std::vector<uint8_t> cipher;
-    if (!read_file_bytes(path, cipher)) return;
+    if (!read_file_bytes(path, cipher)) {
+        const DWORD error = GetLastError();
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+    }
     std::vector<uint8_t> plain;
-    if (!dpapi_unprotect(cipher, plain)) return;
-    parse_entries(plain, entries);
+    if (!dpapi_unprotect(cipher, plain)) return false;
+    const bool valid = parse_entries(plain, entries);
     if (!plain.empty()) SecureZeroMemory(plain.data(), plain.size());
+    return valid;
 }
 
 inline bool save_unlocked(const std::vector<Entry>& entries) {
@@ -413,7 +433,8 @@ inline Summary load_summary() {
     return out;
 }
 
-inline bool record_word(const std::wstring& raw_code, const std::wstring& raw_word) {
+inline bool record_word(const std::wstring& raw_code, const std::wstring& raw_word,
+                        std::optional<DWORD> expected_generation = std::nullopt) {
     if (!is_learnable_word(raw_word)) return false;
     const std::wstring word = normalize_word(raw_word);
     const std::wstring code = is_learnable_english(word) ? word : compact_code(raw_code);
@@ -422,8 +443,14 @@ inline bool record_word(const std::wstring& raw_code, const std::wstring& raw_wo
     detail::ScopedMutex lock;
     if (!lock.locked) return false;
 
+    // Serialize the policy/generation check with clear_all(true). An old process
+    // cannot recreate records after settings has acknowledged a clear.
+    if (expected_generation &&
+        (read_setting(L"Learning") == 0 || read_setting(L"Private") != 0 ||
+         read_setting(L"ClearGeneration") != *expected_generation)) return false;
+
     std::vector<Entry> entries;
-    detail::load_unlocked(entries);
+    if (!detail::load_unlocked(entries)) return false;
 
     const uint64_t now = now_epoch_ms();
     bool found = false;
@@ -455,11 +482,18 @@ inline bool record_word(const std::wstring& raw_code, const std::wstring& raw_wo
     return detail::save_unlocked(entries);
 }
 
-inline bool clear_all() {
+inline bool clear_all(bool notify = false) {
     detail::ScopedMutex lock;
     if (!lock.locked) return false;
+    if (notify) {
+        const DWORD generation = read_setting(L"ClearGeneration");
+        if (generation == MAXDWORD) return false;
+        const DWORD next = generation + 1;
+        if (RegSetKeyValueW(HKEY_CURRENT_USER, kSettingsKey, L"ClearGeneration", REG_DWORD,
+                            &next, sizeof(next)) != ERROR_SUCCESS) return false;
+    }
     const auto path = detail::store_path();
-    if (path.empty()) return true;
+    if (path.empty()) return false;
     if (!DeleteFileW(path.c_str())) {
         const DWORD err = GetLastError();
         if (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND) return false;

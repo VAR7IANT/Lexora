@@ -1420,9 +1420,8 @@ void on_click(Ui& ui, size_t index) {
                                                L"清空已记录的学习日志和词频？\n本机加密日志会立刻删除，正在使用的应用会在下一次按键时清空内存词频，无法撤销。",
                                                kAppTitle, MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2);
                 if (answer != IDOK) return;
-                const bool cleared_file = lexora_learning::clear_all();
-                const bool cleared_reg = save(L"ClearGeneration", read_setting(L"ClearGeneration") + 1);
-                if (!cleared_file || !cleared_reg) {
+                const bool cleared_file = lexora_learning::clear_all(true);
+                if (!cleared_file) {
                     failed(ui.hwnd);
                     return;
                 }

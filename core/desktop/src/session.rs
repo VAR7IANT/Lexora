@@ -476,7 +476,7 @@ fn learnable(text: &str) -> bool {
 }
 
 fn learnable_english(text: &str) -> bool {
-    (3..=24).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_alphabetic())
+    crate::learning::english_word(text)
 }
 
 pub(crate) enum SessionError {
