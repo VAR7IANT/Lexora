@@ -14,13 +14,17 @@ enum {
     LEXORA_INTERNAL = -127
 };
 enum { LEXORA_UNKNOWN = 0, LEXORA_TEXT_FIELD = 1, LEXORA_SENSITIVE = 2 };
-enum { LEXORA_LEARNING = 1, LEXORA_PRIVATE = 2 };
+enum {
+    LEXORA_LEARNING = 1, LEXORA_PRIVATE = 2,
+    LEXORA_INTELLIGENCE = 3, LEXORA_FUZZY_PINYIN = 4,
+    LEXORA_TRADITIONAL = 5, LEXORA_NEXT_WORD = 6, LEXORA_NEURAL_MODEL = 7
+};
 enum {
     LEXORA_LETTER = 1, LEXORA_BACKSPACE = 2, LEXORA_ESCAPE = 3, LEXORA_SPACE = 4,
     LEXORA_ENTER = 5, LEXORA_PREVIOUS = 6, LEXORA_NEXT = 7, LEXORA_CHOOSE = 8,
     LEXORA_TOGGLE = 9
 };
-enum { LEXORA_PREEDIT = 1, LEXORA_CANDIDATE = 2, LEXORA_COMMIT = 3 };
+enum { LEXORA_PREEDIT = 1, LEXORA_CANDIDATE = 2, LEXORA_COMMIT = 3, LEXORA_PREDICTION = 4 };
 enum {
     LEXORA_HANDLED = 1, LEXORA_COMPOSING = 2, LEXORA_HAS_COMMIT = 4,
     LEXORA_CHINESE = 8, LEXORA_IN_PRIVATE = 16, LEXORA_LEARNING_ENABLED = 32
@@ -60,6 +64,13 @@ int32_t lexora_add_word(uint64_t id, const uint8_t *code, uint32_t code_len,
    Applied only in regular text fields when privacy mode is off. */
 int32_t lexora_record_learned(uint64_t id, const uint8_t *code, uint32_t code_len,
                               const uint8_t *text, uint32_t text_len, uint32_t delta);
+/* Load an offline LXMD v1 model with optional hex SHA-256 verification.
+   Failures leave native Rime composition intact. */
+int32_t lexora_load_model(uint64_t id, const uint8_t *path, uint32_t path_len,
+                          const uint8_t *sha256, uint32_t sha256_len);
+/* Provide volatile in-memory preceding text for contextual reranking and next-word
+   association. Dropped automatically in sensitive fields or privacy mode. */
+int32_t lexora_set_context(uint64_t id, const uint8_t *text, uint32_t text_len);
 
 /* All API calls are memory-safe when the caller supplies valid pointers and
    lengths. Calls may run concurrently, but the adapter must serialize a

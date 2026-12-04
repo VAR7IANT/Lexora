@@ -1,0 +1,21 @@
+{
+  "stage": "phase_d_pilot_l4",
+  "gpu": "L4",
+  "stage_max_cu": 5.0,
+  "estimated_cost_cu": 0.5,
+  "max_duration_sec": 600,
+  "arch": "gru",
+  "vocab_size": 5000,
+  "hidden_dim": 256,
+  "num_layers": 2,
+  "num_heads": 4,
+  "seq_len": 64,
+  "batch_size": 256,
+  "max_steps": 600,
+  "eval_every": 200,
+  "patience": 3,
+  "lr": 0.0025,
+  "wiki_max_docs": 25000,
+  "seed": 42,
+  "next_stage": "phase_e_gru_full"
+}

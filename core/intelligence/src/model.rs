@@ -1,0 +1,1112 @@
+//! Pure-Rust, `#![forbid(unsafe_code)]`, fixed-operator `LXMD v1` model loader and
+//! CPU inference engine supporting:
+//! - Quantized INT8 per-row symmetric Tiny GRU Context LM (weight-tied, prefix-cached)
+//! - Quantized INT8 per-row symmetric Tiny Causal Transformer Context LM
+//! - Compact Word/Char Bigram & Association Table
+//! - Multi-feature MLP / Linear Candidate Reranker
+//! - SHA-256 integrity verification, strict bounds checking, and finite-value guards.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+
+const MAGIC: &[u8; 4] = b"LXMD";
+const VERSION: u32 = 1;
+const MAX_MODEL_BYTES: usize = 64 * 1024 * 1024; // 64 MiB hard cap
+const MAX_VOCAB: usize = 65_536;
+const MAX_DIM: usize = 1024;
+const MAX_LAYERS: usize = 12;
+
+pub const MODEL_TYPE_GRU: u32 = 1;
+pub const MODEL_TYPE_TRANSFORMER: u32 = 2;
+pub const MODEL_TYPE_RERANKER: u32 = 3;
+pub const MODEL_TYPE_BIGRAM: u32 = 4;
+pub const MODEL_TYPE_BUNDLE: u32 = 5;
+
+const SEC_VOCAB: u32 = 1;
+const SEC_TENSOR_F32: u32 = 2;
+const SEC_TENSOR_I8_ROW: u32 = 3;
+const SEC_BIGRAM_TABLE: u32 = 4;
+const SEC_RERANKER_PARAMS: u32 = 5;
+const SEC_METADATA_JSON: u32 = 6;
+
+#[derive(Debug, Error)]
+pub enum ModelError {
+    #[error("model I/O error")]
+    Io,
+    #[error("model exceeds maximum allowed size")]
+    TooLarge,
+    #[error("model SHA-256 integrity check failed")]
+    HashMismatch,
+    #[error("invalid LXMD header or unsupported version")]
+    InvalidHeader,
+    #[error("corrupted or truncated LXMD section")]
+    InvalidSection,
+    #[error("non-finite weight detected in model")]
+    NonFiniteWeight,
+    #[error("missing required tensor: {0}")]
+    MissingTensor(&'static str),
+}
+
+/// Verified model manifest stored in `models/manifests/*.json`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ModelManifest {
+    pub model_id: String,
+    pub version: String,
+    pub architecture: String,
+    pub quantization: String,
+    pub sha256: String,
+    pub file_bytes: u64,
+    pub param_count: u64,
+    pub dataset_version: String,
+    pub git_sha: String,
+    pub license: String,
+}
+
+/// Row-wise symmetric INT8 quantized matrix (`W[r, c] ≈ scales[r] * data[r * cols + c]`).
+#[derive(Clone, Debug)]
+pub struct MatrixI8 {
+    pub rows: usize,
+    pub cols: usize,
+    pub scales: Vec<f32>,
+    pub data: Vec<i8>,
+}
+
+impl MatrixI8 {
+    pub fn from_f32(rows: usize, cols: usize, values: &[f32]) -> Result<Self, ModelError> {
+        if values.len() != rows.saturating_mul(cols) {
+            return Err(ModelError::InvalidSection);
+        }
+        let mut scales = Vec::with_capacity(rows);
+        let mut data = Vec::with_capacity(values.len());
+        for r in 0..rows {
+            let row = &values[r * cols..(r + 1) * cols];
+            let mut max_abs = 0.0f32;
+            for &v in row {
+                if !v.is_finite() {
+                    return Err(ModelError::NonFiniteWeight);
+                }
+                max_abs = max_abs.max(v.abs());
+            }
+            let scale = if max_abs > 1e-12 {
+                max_abs / 127.0
+            } else {
+                1.0
+            };
+            scales.push(scale);
+            for &v in row {
+                let q = (v / scale).round().clamp(-127.0, 127.0) as i8;
+                data.push(q);
+            }
+        }
+        Ok(Self {
+            rows,
+            cols,
+            scales,
+            data,
+        })
+    }
+
+    #[inline]
+    pub fn row_into(&self, row_idx: usize, out: &mut [f32]) {
+        let scale = self.scales[row_idx];
+        let base = row_idx * self.cols;
+        let slice = &self.data[base..base + self.cols];
+        for (dst, &q) in out.iter_mut().zip(slice.iter()) {
+            *dst = (q as f32) * scale;
+        }
+    }
+
+    /// Computes `out = W * x + bias` where `W` is `[rows, cols]` and `x` is `[cols]`.
+    /// Quantizes activation `x` dynamically to `i8` once so inner loop is pure `i32` MACs,
+    /// enabling fast LLVM SIMD auto-vectorization with `#![forbid(unsafe_code)]`.
+    #[inline]
+    pub fn matvec_add(&self, x: &[f32], bias: Option<&[f32]>, out: &mut [f32]) {
+        let cols = self.cols;
+        let mut x_max = 0.0f32;
+        for &v in x.iter().take(cols) {
+            x_max = x_max.max(v.abs());
+        }
+        if x_max <= 1e-12 {
+            for r in 0..self.rows {
+                out[r] = bias.map_or(0.0, |bs| bs[r]);
+            }
+            return;
+        }
+        let x_scale = x_max / 127.0;
+        let inv_x = 1.0 / x_scale;
+        let mut xq = [0i32; MAX_DIM];
+        for (dst, &v) in xq.iter_mut().zip(x.iter()).take(cols) {
+            *dst = (v * inv_x).round().clamp(-127.0, 127.0) as i32;
+        }
+        let xq_slice = &xq[..cols];
+        let chunks = cols / 8;
+        let rem_start = chunks * 8;
+        for r in 0..self.rows {
+            let row = &self.data[r * cols..(r + 1) * cols];
+            let mut acc0 = 0i32;
+            let mut acc1 = 0i32;
+            let mut acc2 = 0i32;
+            let mut acc3 = 0i32;
+            for c in 0..chunks {
+                let k = c * 8;
+                acc0 += (row[k] as i32) * xq_slice[k] + (row[k + 1] as i32) * xq_slice[k + 1];
+                acc1 +=
+                    (row[k + 2] as i32) * xq_slice[k + 2] + (row[k + 3] as i32) * xq_slice[k + 3];
+                acc2 +=
+                    (row[k + 4] as i32) * xq_slice[k + 4] + (row[k + 5] as i32) * xq_slice[k + 5];
+                acc3 +=
+                    (row[k + 6] as i32) * xq_slice[k + 6] + (row[k + 7] as i32) * xq_slice[k + 7];
+            }
+            let mut acc = (acc0 + acc1) + (acc2 + acc3);
+            for k in rem_start..cols {
+                acc += (row[k] as i32) * xq_slice[k];
+            }
+            let b = bias.map_or(0.0, |bs| bs[r]);
+            out[r] = (acc as f32) * (self.scales[r] * x_scale) + b;
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct GruLayer {
+    w_ih: MatrixI8, // [3*D, D]
+    w_hh: MatrixI8, // [3*D, D]
+    b_ih: Vec<f32>, // [3*D]
+    b_hh: Vec<f32>, // [3*D]
+}
+
+#[derive(Clone, Debug)]
+pub struct ContextGruModel {
+    pub vocab: Vec<String>,
+    pub char_to_id: HashMap<char, usize>,
+    pub hidden_dim: usize,
+    embed: MatrixI8, // [V, D] (weight-tied with output head)
+    layers: Vec<GruLayer>,
+    ln_weight: Option<Vec<f32>>,
+    ln_bias: Option<Vec<f32>>,
+    out_bias: Vec<f32>, // [V]
+}
+
+#[derive(Clone, Debug)]
+struct TransformerLayer {
+    norm1_w: Vec<f32>,
+    qkv: MatrixI8,    // [3*D, D]
+    o_proj: MatrixI8, // [D, D]
+    norm2_w: Vec<f32>,
+    ff_w1: MatrixI8, // [ff, D]
+    ff_w2: MatrixI8, // [D, ff]
+}
+
+#[derive(Clone, Debug)]
+pub struct ContextTransformerModel {
+    pub vocab: Vec<String>,
+    pub char_to_id: HashMap<char, usize>,
+    pub hidden_dim: usize,
+    pub num_heads: usize,
+    pub max_seq: usize,
+    embed: MatrixI8,     // [V, D]
+    pos_embed: Vec<f32>, // [max_seq * D]
+    layers: Vec<TransformerLayer>,
+    norm_f_w: Vec<f32>,
+    out_bias: Vec<f32>, // [V]
+}
+
+/// Compact statistical word/char bigram & association table for fast backoff and next-word prediction.
+#[derive(Clone, Debug, Default)]
+pub struct BigramTable {
+    /// `prev_word -> [(next_word, score)]` sorted descending by score.
+    pub next_map: HashMap<String, Vec<(String, f32)>>,
+    /// `word -> log_unigram_prob`
+    pub unigram_logp: HashMap<String, f32>,
+}
+
+/// Lightweight 2-layer MLP or linear candidate reranker over normalized features.
+#[derive(Clone, Debug)]
+pub struct RerankerModel {
+    pub num_features: usize,
+    pub mean: Vec<f32>,
+    pub std: Vec<f32>,
+    pub w1: Vec<f32>, // [hidden * num_features]
+    pub b1: Vec<f32>, // [hidden]
+    pub w2: Vec<f32>, // [hidden]
+    pub b2: f32,
+}
+
+impl RerankerModel {
+    pub fn score(&self, features: &[f32]) -> f32 {
+        if features.len() != self.num_features || self.b1.is_empty() {
+            return 0.0;
+        }
+        let hidden = self.b1.len();
+        let mut out = self.b2;
+        for h in 0..hidden {
+            let mut acc = self.b1[h];
+            let row = &self.w1[h * self.num_features..(h + 1) * self.num_features];
+            for j in 0..self.num_features {
+                let s = self.std[j].max(1e-6);
+                let xn = (features[j] - self.mean[j]) / s;
+                acc += row[j] * xn;
+            }
+            // SiLU / ReLU smooth activation
+            let act = if hidden == 1 { acc } else { acc.max(0.0) };
+            out += self.w2[h] * act;
+        }
+        if out.is_finite() {
+            out
+        } else {
+            0.0
+        }
+    }
+}
+
+/// Loaded offline intelligence model bundle (supports GRU, Transformer, Bigram, and Reranker).
+#[derive(Clone, Debug)]
+pub enum ContextLm {
+    Gru(ContextGruModel),
+    Transformer(ContextTransformerModel),
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct LoadedModelBundle {
+    pub context_lm: Option<ContextLm>,
+    pub bigram: BigramTable,
+    pub reranker: Option<RerankerModel>,
+    pub metadata_json: Option<String>,
+    pub sha256_hex: String,
+    pub file_bytes: usize,
+}
+
+/// Cached GRU hidden state + output log-softmax denominator for a context string.
+#[derive(Clone, Debug)]
+pub struct PrefixCache {
+    pub context_key: String,
+    pub hidden_states: Vec<Vec<f32>>,
+    pub base_logits: Vec<f32>,
+    pub base_lse: f32,
+}
+
+impl ContextGruModel {
+    #[inline]
+    fn token_id(&self, ch: char) -> usize {
+        self.char_to_id.get(&ch).copied().unwrap_or(1) // 1 = <unk>
+    }
+
+    fn step_layers(&self, token_id: usize, states: &mut [Vec<f32>]) {
+        let d = self.hidden_dim;
+        let mut x = vec![0.0f32; d];
+        self.embed
+            .row_into(token_id.min(self.embed.rows - 1), &mut x);
+        let mut gi = vec![0.0f32; 3 * d];
+        let mut gh = vec![0.0f32; 3 * d];
+
+        for (layer, h) in self.layers.iter().zip(states.iter_mut()) {
+            layer.w_ih.matvec_add(&x, Some(&layer.b_ih), &mut gi);
+            layer.w_hh.matvec_add(h, Some(&layer.b_hh), &mut gh);
+            let mut h_next = vec![0.0f32; d];
+            for i in 0..d {
+                let r = sigmoid(gi[i] + gh[i]);
+                let z = sigmoid(gi[d + i] + gh[d + i]);
+                let n = (gi[2 * d + i] + r * gh[2 * d + i]).tanh();
+                h_next[i] = (1.0 - z) * n + z * h[i];
+            }
+            *h = h_next.clone();
+            x = h_next;
+        }
+    }
+
+    fn compute_logits(&self, last_h: &[f32]) -> (Vec<f32>, f32) {
+        let d = self.hidden_dim;
+        let mut h_norm = last_h.to_vec();
+        if let (Some(w), Some(b)) = (&self.ln_weight, &self.ln_bias) {
+            let mean = h_norm.iter().sum::<f32>() / (d as f32);
+            let var = h_norm.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / (d as f32);
+            let inv_std = 1.0 / (var + 1e-5).sqrt();
+            for i in 0..d {
+                h_norm[i] = (h_norm[i] - mean) * inv_std * w[i] + b[i];
+            }
+        }
+        let mut logits = vec![0.0f32; self.embed.rows];
+        self.embed
+            .matvec_add(&h_norm, Some(&self.out_bias), &mut logits);
+        let lse = logsumexp(&logits);
+        (logits, lse)
+    }
+
+    /// Runs context prefix once and returns reusable prefix state + first-char log-prob distribution.
+    pub fn encode_prefix(&self, context: &str) -> PrefixCache {
+        let d = self.hidden_dim;
+        let mut states: Vec<Vec<f32>> = (0..self.layers.len()).map(|_| vec![0.0f32; d]).collect();
+        // Start with <bos> (id 2), then up to last 24 chars of short-term context
+        self.step_layers(2, &mut states);
+        let chars: Vec<char> = context.chars().collect();
+        let start = chars.len().saturating_sub(24);
+        for &ch in &chars[start..] {
+            self.step_layers(self.token_id(ch), &mut states);
+        }
+        let (base_logits, base_lse) = self.compute_logits(states.last().unwrap());
+        PrefixCache {
+            context_key: context.to_owned(),
+            hidden_states: states,
+            base_logits,
+            base_lse,
+        }
+    }
+
+    /// Scores a batch of candidates `P(candidate | context)` with prefix-tree sharing and budget guard.
+    /// Returns length-normalized average log-probability per character for each candidate.
+    pub fn score_candidates(
+        &self,
+        prefix: &PrefixCache,
+        candidates: &[&str],
+        budget: Duration,
+    ) -> Vec<f32> {
+        let start = Instant::now();
+        let mut scores = vec![0.0f32; candidates.len()];
+        // Share step-1 hidden state & logits for candidates sharing the same first character!
+        type Step1Entry = (Vec<Vec<f32>>, Vec<f32>, f32);
+        let mut step1_cache: HashMap<usize, Step1Entry> = HashMap::new();
+
+        for (idx, &cand) in candidates.iter().enumerate() {
+            if idx > 0 && idx % 4 == 0 && start.elapsed() > budget {
+                break;
+            }
+            let chars: Vec<char> = cand.chars().collect();
+            if chars.is_empty() {
+                continue;
+            }
+            let id0 = self.token_id(chars[0]);
+            let mut total_lp = prefix.base_logits[id0] - prefix.base_lse;
+            if chars.len() == 1 {
+                scores[idx] = if total_lp.is_finite() { total_lp } else { 0.0 };
+                continue;
+            }
+
+            // Advance 1 char (cached across homophones/phrases with identical first char)
+            let (st1, l1, lse1) = step1_cache.entry(id0).or_insert_with(|| {
+                let mut st1 = prefix.hidden_states.clone();
+                self.step_layers(id0, &mut st1);
+                let (l1, lse1) = self.compute_logits(st1.last().unwrap());
+                (st1, l1, lse1)
+            });
+            let id1 = self.token_id(chars[1]);
+            total_lp += l1[id1] - *lse1;
+
+            if chars.len() > 2 {
+                let mut st = st1.clone();
+                self.step_layers(id1, &mut st);
+                for &ch in &chars[2..chars.len().min(12)] {
+                    let (lt, lset) = self.compute_logits(st.last().unwrap());
+                    let id = self.token_id(ch);
+                    total_lp += lt[id] - lset;
+                    self.step_layers(id, &mut st);
+                }
+            }
+            let denom = chars.len().min(12) as f32;
+            let avg_lp = total_lp / denom;
+            scores[idx] = if avg_lp.is_finite() { avg_lp } else { 0.0 };
+        }
+        scores
+    }
+
+    /// Generates top next-word / 2-char phrase predictions via beam search from the cached prefix.
+    pub fn predict_next_chars(&self, prefix: &PrefixCache, limit: usize) -> Vec<(String, f32)> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        // Pick top-12 next CJK characters
+        let mut top1: Vec<(usize, f32)> = prefix
+            .base_logits
+            .iter()
+            .enumerate()
+            .skip(4)
+            .filter_map(|(id, &val)| {
+                let tok = self.vocab.get(id)?;
+                let ch = tok.chars().next()?;
+                if tok.chars().count() == 1 && ('\u{4e00}'..='\u{9fff}').contains(&ch) {
+                    Some((id, val - prefix.base_lse))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        top1.sort_by(|a, b| b.1.total_cmp(&a.1));
+        top1.truncate(10);
+
+        let mut phrases: Vec<(String, f32)> = Vec::new();
+        for &(id1, lp1) in &top1 {
+            let mut st = prefix.hidden_states.clone();
+            self.step_layers(id1, &mut st);
+            let (l2, lse2) = self.compute_logits(st.last().unwrap());
+            let mut best2: Vec<(usize, f32)> = l2
+                .iter()
+                .enumerate()
+                .skip(4)
+                .filter_map(|(id, &val)| {
+                    let tok = self.vocab.get(id)?;
+                    let ch = tok.chars().next()?;
+                    if tok.chars().count() == 1 && ('\u{4e00}'..='\u{9fff}').contains(&ch) {
+                        Some((id, val - lse2))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            best2.sort_by(|a, b| b.1.total_cmp(&a.1));
+            for &(id2, lp2) in best2.iter().take(2) {
+                let text = format!("{}{}", self.vocab[id1], self.vocab[id2]);
+                phrases.push((text, (lp1 + lp2) * 0.5));
+            }
+        }
+        phrases.sort_by(|a, b| b.1.total_cmp(&a.1));
+        phrases.truncate(limit);
+        phrases
+    }
+}
+
+impl ContextTransformerModel {
+    #[inline]
+    fn token_id(&self, ch: char) -> usize {
+        self.char_to_id.get(&ch).copied().unwrap_or(1)
+    }
+
+    fn forward_last_logits(&self, token_ids: &[usize]) -> (Vec<f32>, f32) {
+        let seq_len = token_ids.len().min(self.max_seq);
+        let ids = &token_ids[token_ids.len() - seq_len..];
+        let d = self.hidden_dim;
+        let head_dim = d / self.num_heads;
+        let scale = 1.0 / (head_dim as f32).sqrt();
+
+        // Embed + learned positional embedding
+        let mut x = vec![vec![0.0f32; d]; seq_len];
+        for (pos, &tid) in ids.iter().enumerate() {
+            self.embed
+                .row_into(tid.min(self.embed.rows - 1), &mut x[pos]);
+            let pbase = pos * d;
+            for (dst, &pe) in x[pos].iter_mut().zip(&self.pos_embed[pbase..pbase + d]) {
+                *dst += pe;
+            }
+        }
+
+        for layer in &self.layers {
+            // 1. Pre-RMSNorm + Causal Self-Attention
+            let mut q = vec![vec![0.0f32; d]; seq_len];
+            let mut k = vec![vec![0.0f32; d]; seq_len];
+            let mut v = vec![vec![0.0f32; d]; seq_len];
+            let mut qkv_buf = vec![0.0f32; 3 * d];
+            for pos in 0..seq_len {
+                let xn = rms_norm(&x[pos], &layer.norm1_w);
+                layer.qkv.matvec_add(&xn, None, &mut qkv_buf);
+                q[pos].copy_from_slice(&qkv_buf[0..d]);
+                k[pos].copy_from_slice(&qkv_buf[d..2 * d]);
+                v[pos].copy_from_slice(&qkv_buf[2 * d..3 * d]);
+            }
+
+            let mut attn_out = vec![vec![0.0f32; d]; seq_len];
+            for pos in 0..seq_len {
+                for h in 0..self.num_heads {
+                    let h0 = h * head_dim;
+                    let mut weights = vec![0.0f32; pos + 1];
+                    let mut max_s = f32::NEG_INFINITY;
+                    for t in 0..=pos {
+                        let mut dot = 0.0f32;
+                        for i in 0..head_dim {
+                            dot += q[pos][h0 + i] * k[t][h0 + i];
+                        }
+                        let s = dot * scale;
+                        weights[t] = s;
+                        if s > max_s {
+                            max_s = s;
+                        }
+                    }
+                    let mut sum = 0.0f32;
+                    for w in &mut weights {
+                        *w = (*w - max_s).exp();
+                        sum += *w;
+                    }
+                    let inv = 1.0 / sum.max(1e-9);
+                    for (t, &w) in weights.iter().enumerate() {
+                        let p = w * inv;
+                        for i in 0..head_dim {
+                            attn_out[pos][h0 + i] += p * v[t][h0 + i];
+                        }
+                    }
+                }
+                let mut proj = vec![0.0f32; d];
+                layer.o_proj.matvec_add(&attn_out[pos], None, &mut proj);
+                for i in 0..d {
+                    x[pos][i] += proj[i];
+                }
+            }
+
+            // 2. Pre-RMSNorm + GELU FFN
+            let ff = layer.ff_w1.rows;
+            let mut h1 = vec![0.0f32; ff];
+            let mut h2 = vec![0.0f32; d];
+            for row in x.iter_mut().take(seq_len) {
+                let xn = rms_norm(row, &layer.norm2_w);
+                layer.ff_w1.matvec_add(&xn, None, &mut h1);
+                for val in &mut h1 {
+                    *val = gelu(*val);
+                }
+                layer.ff_w2.matvec_add(&h1, None, &mut h2);
+                for (dst, &delta) in row.iter_mut().zip(&h2) {
+                    *dst += delta;
+                }
+            }
+        }
+
+        let last = rms_norm(&x[seq_len - 1], &self.norm_f_w);
+        let mut logits = vec![0.0f32; self.embed.rows];
+        self.embed
+            .matvec_add(&last, Some(&self.out_bias), &mut logits);
+        let lse = logsumexp(&logits);
+        (logits, lse)
+    }
+
+    pub fn score_candidates(
+        &self,
+        context: &str,
+        candidates: &[&str],
+        budget: Duration,
+    ) -> Vec<f32> {
+        let start = Instant::now();
+        let mut ctx_ids = vec![2usize]; // <bos>
+        let chars: Vec<char> = context.chars().collect();
+        let cut = chars.len().saturating_sub(20);
+        for &ch in &chars[cut..] {
+            ctx_ids.push(self.token_id(ch));
+        }
+        let (base_logits, base_lse) = self.forward_last_logits(&ctx_ids);
+        let mut scores = vec![0.0f32; candidates.len()];
+
+        for (idx, &cand) in candidates.iter().enumerate() {
+            if idx > 0 && idx % 3 == 0 && start.elapsed() > budget {
+                break;
+            }
+            let cchars: Vec<char> = cand.chars().collect();
+            if cchars.is_empty() {
+                continue;
+            }
+            let id0 = self.token_id(cchars[0]);
+            let mut total_lp = base_logits[id0] - base_lse;
+            let mut seq = ctx_ids.clone();
+            seq.push(id0);
+            for &ch in &cchars[1..cchars.len().min(6)] {
+                let (lt, lset) = self.forward_last_logits(&seq);
+                let id = self.token_id(ch);
+                total_lp += lt[id] - lset;
+                seq.push(id);
+            }
+            let avg = total_lp / (cchars.len().min(6) as f32);
+            scores[idx] = if avg.is_finite() { avg } else { 0.0 };
+        }
+        scores
+    }
+}
+
+impl LoadedModelBundle {
+    /// Loads and validates an LXMD v1 binary model from disk with optional SHA-256 verification.
+    pub fn load_file(path: &Path, expected_sha256: Option<&str>) -> Result<Self, ModelError> {
+        let meta = fs::metadata(path).map_err(|_| ModelError::Io)?;
+        if meta.len() as usize > MAX_MODEL_BYTES {
+            return Err(ModelError::TooLarge);
+        }
+        let bytes = fs::read(path).map_err(|_| ModelError::Io)?;
+        Self::from_bytes(&bytes, expected_sha256)
+    }
+
+    /// Parses and validates an LXMD v1 binary buffer with optional SHA-256 check.
+    pub fn from_bytes(bytes: &[u8], expected_sha256: Option<&str>) -> Result<Self, ModelError> {
+        if bytes.len() > MAX_MODEL_BYTES {
+            return Err(ModelError::TooLarge);
+        }
+        if bytes.len() < 32 {
+            return Err(ModelError::InvalidHeader);
+        }
+        let sha = sha256_hex(bytes);
+        if let Some(expected) = expected_sha256 {
+            if !sha.eq_ignore_ascii_case(expected.trim()) {
+                return Err(ModelError::HashMismatch);
+            }
+        }
+        if &bytes[0..4] != MAGIC {
+            return Err(ModelError::InvalidHeader);
+        }
+        let version = read_u32(bytes, 4)?;
+        if version != VERSION {
+            return Err(ModelError::InvalidHeader);
+        }
+        let model_type = read_u32(bytes, 8)?;
+        let _flags = read_u32(bytes, 12)?;
+        let vocab_size = read_u32(bytes, 16)? as usize;
+        let hidden_dim = read_u32(bytes, 20)? as usize;
+        let num_layers = read_u32(bytes, 24)? as usize;
+        let extra = read_u32(bytes, 28)? as usize;
+
+        if vocab_size > MAX_VOCAB || hidden_dim > MAX_DIM || num_layers > MAX_LAYERS {
+            return Err(ModelError::InvalidHeader);
+        }
+
+        let mut vocab: Vec<String> = Vec::new();
+        let mut tensors_f32: HashMap<String, (Vec<usize>, Vec<f32>)> = HashMap::new();
+        let mut tensors_i8: HashMap<String, MatrixI8> = HashMap::new();
+        let mut bigram = BigramTable::default();
+        let mut reranker: Option<RerankerModel> = None;
+        let mut metadata_json: Option<String> = None;
+
+        let mut pos = 32usize;
+        while pos < bytes.len() {
+            if pos + 12 > bytes.len() {
+                return Err(ModelError::InvalidSection);
+            }
+            let sec_id = read_u32(bytes, pos)?;
+            let sec_len = read_u64(bytes, pos + 4)? as usize;
+            pos += 12;
+            if pos.checked_add(sec_len).is_none_or(|end| end > bytes.len()) {
+                return Err(ModelError::InvalidSection);
+            }
+            let payload = &bytes[pos..pos + sec_len];
+            pos += sec_len;
+
+            match sec_id {
+                SEC_VOCAB => {
+                    vocab = parse_vocab(payload)?;
+                }
+                SEC_TENSOR_F32 => {
+                    let (name, dims, data) = parse_tensor_f32(payload)?;
+                    tensors_f32.insert(name, (dims, data));
+                }
+                SEC_TENSOR_I8_ROW => {
+                    let (name, mat) = parse_tensor_i8(payload)?;
+                    tensors_i8.insert(name, mat);
+                }
+                SEC_BIGRAM_TABLE => {
+                    bigram = parse_bigram_table(payload)?;
+                }
+                SEC_RERANKER_PARAMS => {
+                    reranker = Some(parse_reranker(payload)?);
+                }
+                SEC_METADATA_JSON => {
+                    let s = std::str::from_utf8(payload).map_err(|_| ModelError::InvalidSection)?;
+                    metadata_json = Some(s.to_owned());
+                }
+                _ => {} // Ignore unknown forward-compatible metadata sections safely
+            }
+        }
+
+        let char_to_id: HashMap<char, usize> = vocab
+            .iter()
+            .enumerate()
+            .filter_map(|(id, tok)| {
+                let mut cs = tok.chars();
+                let ch = cs.next()?;
+                (cs.next().is_none()).then_some((ch, id))
+            })
+            .collect();
+
+        let context_lm = match model_type {
+            MODEL_TYPE_GRU | MODEL_TYPE_BUNDLE
+                if tensors_i8.contains_key("embed") && tensors_i8.contains_key("gru.0.w_ih") =>
+            {
+                let embed = tensors_i8
+                    .remove("embed")
+                    .ok_or(ModelError::MissingTensor("embed"))?;
+                let mut layers = Vec::with_capacity(num_layers);
+                for l in 0..num_layers {
+                    let w_ih = tensors_i8
+                        .remove(&format!("gru.{l}.w_ih"))
+                        .ok_or(ModelError::MissingTensor("gru.w_ih"))?;
+                    let w_hh = tensors_i8
+                        .remove(&format!("gru.{l}.w_hh"))
+                        .ok_or(ModelError::MissingTensor("gru.w_hh"))?;
+                    let b_ih = tensors_f32
+                        .remove(&format!("gru.{l}.b_ih"))
+                        .ok_or(ModelError::MissingTensor("gru.b_ih"))?
+                        .1;
+                    let b_hh = tensors_f32
+                        .remove(&format!("gru.{l}.b_hh"))
+                        .ok_or(ModelError::MissingTensor("gru.b_hh"))?
+                        .1;
+                    if w_ih.rows != 3 * hidden_dim
+                        || w_ih.cols != hidden_dim
+                        || w_hh.rows != 3 * hidden_dim
+                        || w_hh.cols != hidden_dim
+                        || b_ih.len() != 3 * hidden_dim
+                        || b_hh.len() != 3 * hidden_dim
+                    {
+                        return Err(ModelError::InvalidSection);
+                    }
+                    layers.push(GruLayer {
+                        w_ih,
+                        w_hh,
+                        b_ih,
+                        b_hh,
+                    });
+                }
+                let ln_weight = tensors_f32.remove("ln_f.weight").map(|(_, v)| v);
+                let ln_bias = tensors_f32.remove("ln_f.bias").map(|(_, v)| v);
+                let out_bias = tensors_f32
+                    .remove("out_bias")
+                    .map(|(_, v)| v)
+                    .unwrap_or_else(|| vec![0.0f32; embed.rows]);
+                Some(ContextLm::Gru(ContextGruModel {
+                    vocab,
+                    char_to_id,
+                    hidden_dim,
+                    embed,
+                    layers,
+                    ln_weight,
+                    ln_bias,
+                    out_bias,
+                }))
+            }
+            MODEL_TYPE_TRANSFORMER | MODEL_TYPE_BUNDLE
+                if tensors_i8.contains_key("embed") && tensors_i8.contains_key("tf.0.qkv") =>
+            {
+                let embed = tensors_i8
+                    .remove("embed")
+                    .ok_or(ModelError::MissingTensor("embed"))?;
+                let (pos_dims, pos_embed) = tensors_f32
+                    .remove("pos_embed")
+                    .ok_or(ModelError::MissingTensor("pos_embed"))?;
+                let max_seq = pos_dims.first().copied().unwrap_or(64);
+                let num_heads = extra.max(1);
+                if !hidden_dim.is_multiple_of(num_heads) {
+                    return Err(ModelError::InvalidHeader);
+                }
+                let mut layers = Vec::with_capacity(num_layers);
+                for l in 0..num_layers {
+                    let norm1_w = tensors_f32
+                        .remove(&format!("tf.{l}.norm1"))
+                        .ok_or(ModelError::MissingTensor("tf.norm1"))?
+                        .1;
+                    let qkv = tensors_i8
+                        .remove(&format!("tf.{l}.qkv"))
+                        .ok_or(ModelError::MissingTensor("tf.qkv"))?;
+                    let o_proj = tensors_i8
+                        .remove(&format!("tf.{l}.o_proj"))
+                        .ok_or(ModelError::MissingTensor("tf.o_proj"))?;
+                    let norm2_w = tensors_f32
+                        .remove(&format!("tf.{l}.norm2"))
+                        .ok_or(ModelError::MissingTensor("tf.norm2"))?
+                        .1;
+                    let ff_w1 = tensors_i8
+                        .remove(&format!("tf.{l}.ff_w1"))
+                        .ok_or(ModelError::MissingTensor("tf.ff_w1"))?;
+                    let ff_w2 = tensors_i8
+                        .remove(&format!("tf.{l}.ff_w2"))
+                        .ok_or(ModelError::MissingTensor("tf.ff_w2"))?;
+                    layers.push(TransformerLayer {
+                        norm1_w,
+                        qkv,
+                        o_proj,
+                        norm2_w,
+                        ff_w1,
+                        ff_w2,
+                    });
+                }
+                let norm_f_w = tensors_f32
+                    .remove("norm_f")
+                    .ok_or(ModelError::MissingTensor("norm_f"))?
+                    .1;
+                let out_bias = tensors_f32
+                    .remove("out_bias")
+                    .map(|(_, v)| v)
+                    .unwrap_or_else(|| vec![0.0f32; embed.rows]);
+                Some(ContextLm::Transformer(ContextTransformerModel {
+                    vocab,
+                    char_to_id,
+                    hidden_dim,
+                    num_heads,
+                    max_seq,
+                    embed,
+                    pos_embed,
+                    layers,
+                    norm_f_w,
+                    out_bias,
+                }))
+            }
+            _ => None,
+        };
+
+        Ok(Self {
+            context_lm,
+            bigram,
+            reranker,
+            metadata_json,
+            sha256_hex: sha,
+            file_bytes: bytes.len(),
+        })
+    }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut s = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut s, "{b:02x}");
+    }
+    s
+}
+
+fn read_u16(b: &[u8], off: usize) -> Result<u16, ModelError> {
+    let arr: [u8; 2] = b
+        .get(off..off + 2)
+        .ok_or(ModelError::InvalidSection)?
+        .try_into()
+        .map_err(|_| ModelError::InvalidSection)?;
+    Ok(u16::from_le_bytes(arr))
+}
+
+fn read_u32(b: &[u8], off: usize) -> Result<u32, ModelError> {
+    let arr: [u8; 4] = b
+        .get(off..off + 4)
+        .ok_or(ModelError::InvalidSection)?
+        .try_into()
+        .map_err(|_| ModelError::InvalidSection)?;
+    Ok(u32::from_le_bytes(arr))
+}
+
+fn read_u64(b: &[u8], off: usize) -> Result<u64, ModelError> {
+    let arr: [u8; 8] = b
+        .get(off..off + 8)
+        .ok_or(ModelError::InvalidSection)?
+        .try_into()
+        .map_err(|_| ModelError::InvalidSection)?;
+    Ok(u64::from_le_bytes(arr))
+}
+
+fn read_f32(b: &[u8], off: usize) -> Result<f32, ModelError> {
+    let arr: [u8; 4] = b
+        .get(off..off + 4)
+        .ok_or(ModelError::InvalidSection)?
+        .try_into()
+        .map_err(|_| ModelError::InvalidSection)?;
+    let v = f32::from_le_bytes(arr);
+    if !v.is_finite() {
+        return Err(ModelError::NonFiniteWeight);
+    }
+    Ok(v)
+}
+
+fn parse_vocab(p: &[u8]) -> Result<Vec<String>, ModelError> {
+    let count = read_u32(p, 0)? as usize;
+    if count > MAX_VOCAB {
+        return Err(ModelError::InvalidSection);
+    }
+    let mut out = Vec::with_capacity(count);
+    let mut off = 4;
+    for _ in 0..count {
+        let len = read_u16(p, off)? as usize;
+        off += 2;
+        let slice = p.get(off..off + len).ok_or(ModelError::InvalidSection)?;
+        off += len;
+        let s = std::str::from_utf8(slice).map_err(|_| ModelError::InvalidSection)?;
+        out.push(s.to_owned());
+    }
+    Ok(out)
+}
+
+fn parse_tensor_f32(p: &[u8]) -> Result<(String, Vec<usize>, Vec<f32>), ModelError> {
+    let name_len = read_u16(p, 0)? as usize;
+    let name = std::str::from_utf8(p.get(2..2 + name_len).ok_or(ModelError::InvalidSection)?)
+        .map_err(|_| ModelError::InvalidSection)?
+        .to_owned();
+    let mut off = 2 + name_len;
+    let ndim = *p.get(off).ok_or(ModelError::InvalidSection)? as usize;
+    off += 1;
+    let mut dims = Vec::with_capacity(ndim);
+    let mut elems = 1usize;
+    for _ in 0..ndim {
+        let d = read_u32(p, off)? as usize;
+        off += 4;
+        dims.push(d);
+        elems = elems.checked_mul(d).ok_or(ModelError::InvalidSection)?;
+    }
+    let mut data = Vec::with_capacity(elems);
+    for _ in 0..elems {
+        data.push(read_f32(p, off)?);
+        off += 4;
+    }
+    Ok((name, dims, data))
+}
+
+fn parse_tensor_i8(p: &[u8]) -> Result<(String, MatrixI8), ModelError> {
+    let name_len = read_u16(p, 0)? as usize;
+    let name = std::str::from_utf8(p.get(2..2 + name_len).ok_or(ModelError::InvalidSection)?)
+        .map_err(|_| ModelError::InvalidSection)?
+        .to_owned();
+    let mut off = 2 + name_len;
+    let rows = read_u32(p, off)? as usize;
+    let cols = read_u32(p, off + 4)? as usize;
+    off += 8;
+    let elems = rows.checked_mul(cols).ok_or(ModelError::InvalidSection)?;
+    let mut scales = Vec::with_capacity(rows);
+    for _ in 0..rows {
+        scales.push(read_f32(p, off)?);
+        off += 4;
+    }
+    let raw = p.get(off..off + elems).ok_or(ModelError::InvalidSection)?;
+    let data: Vec<i8> = raw.iter().map(|&b| b as i8).collect();
+    Ok((
+        name,
+        MatrixI8 {
+            rows,
+            cols,
+            scales,
+            data,
+        },
+    ))
+}
+
+fn parse_bigram_table(p: &[u8]) -> Result<BigramTable, ModelError> {
+    let uni_count = read_u32(p, 0)? as usize;
+    let bi_count = read_u32(p, 4)? as usize;
+    let mut off = 8;
+    let mut table = BigramTable::default();
+    for _ in 0..uni_count {
+        let len = read_u16(p, off)? as usize;
+        off += 2;
+        let w = std::str::from_utf8(p.get(off..off + len).ok_or(ModelError::InvalidSection)?)
+            .map_err(|_| ModelError::InvalidSection)?
+            .to_owned();
+        off += len;
+        let lp = read_f32(p, off)?;
+        off += 4;
+        table.unigram_logp.insert(w, lp);
+    }
+    for _ in 0..bi_count {
+        let l1 = read_u16(p, off)? as usize;
+        off += 2;
+        let prev = std::str::from_utf8(p.get(off..off + l1).ok_or(ModelError::InvalidSection)?)
+            .map_err(|_| ModelError::InvalidSection)?
+            .to_owned();
+        off += l1;
+        let l2 = read_u16(p, off)? as usize;
+        off += 2;
+        let next = std::str::from_utf8(p.get(off..off + l2).ok_or(ModelError::InvalidSection)?)
+            .map_err(|_| ModelError::InvalidSection)?
+            .to_owned();
+        off += l2;
+        let score = read_f32(p, off)?;
+        off += 4;
+        table.next_map.entry(prev).or_default().push((next, score));
+    }
+    for list in table.next_map.values_mut() {
+        list.sort_by(|a, b| b.1.total_cmp(&a.1));
+    }
+    Ok(table)
+}
+
+fn parse_reranker(p: &[u8]) -> Result<RerankerModel, ModelError> {
+    let num_features = read_u32(p, 0)? as usize;
+    let hidden = read_u32(p, 4)? as usize;
+    if num_features == 0 || num_features > 128 || hidden == 0 || hidden > 256 {
+        return Err(ModelError::InvalidSection);
+    }
+    let mut off = 8;
+    let read_vec = |len: usize, off: &mut usize| -> Result<Vec<f32>, ModelError> {
+        let mut v = Vec::with_capacity(len);
+        for _ in 0..len {
+            v.push(read_f32(p, *off)?);
+            *off += 4;
+        }
+        Ok(v)
+    };
+    let mean = read_vec(num_features, &mut off)?;
+    let std = read_vec(num_features, &mut off)?;
+    let w1 = read_vec(hidden * num_features, &mut off)?;
+    let b1 = read_vec(hidden, &mut off)?;
+    let w2 = read_vec(hidden, &mut off)?;
+    let b2 = read_f32(p, off)?;
+    Ok(RerankerModel {
+        num_features,
+        mean,
+        std,
+        w1,
+        b1,
+        w2,
+        b2,
+    })
+}
+
+#[inline]
+fn sigmoid(x: f32) -> f32 {
+    1.0 / (1.0 + (-x).exp())
+}
+
+#[inline]
+fn gelu(x: f32) -> f32 {
+    0.5 * x * (1.0 + ((0.797_884_6_f32) * (x + 0.044_715 * x * x * x)).tanh())
+}
+
+#[inline]
+fn rms_norm(x: &[f32], weight: &[f32]) -> Vec<f32> {
+    let ms = x.iter().map(|&v| v * v).sum::<f32>() / (x.len().max(1) as f32);
+    let inv = 1.0 / (ms + 1e-5).sqrt();
+    x.iter()
+        .zip(weight.iter())
+        .map(|(&v, &w)| v * inv * w)
+        .collect()
+}
+
+#[inline]
+fn logsumexp(xs: &[f32]) -> f32 {
+    let mut max_v = f32::NEG_INFINITY;
+    for &x in xs {
+        if x > max_v {
+            max_v = x;
+        }
+    }
+    if !max_v.is_finite() {
+        return 0.0;
+    }
+    let mut sum = 0.0f32;
+    for &x in xs {
+        sum += (x - max_v).exp();
+    }
+    max_v + sum.ln()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_corrupt_header_and_wrong_sha256() {
+        assert!(matches!(
+            LoadedModelBundle::from_bytes(b"BAD", None),
+            Err(ModelError::InvalidHeader)
+        ));
+        let mut fake = vec![0u8; 32];
+        fake[0..4].copy_from_slice(b"LXMD");
+        fake[4..8].copy_from_slice(&1u32.to_le_bytes());
+        assert!(matches!(
+            LoadedModelBundle::from_bytes(&fake, Some("0000")),
+            Err(ModelError::HashMismatch)
+        ));
+        // Valid empty header without hash mismatch loads cleanly with no neural model
+        let loaded = LoadedModelBundle::from_bytes(&fake, None).unwrap();
+        assert!(loaded.context_lm.is_none());
+    }
+
+    #[test]
+    fn matrix_i8_quantization_preserves_dot_product() {
+        let vals = vec![0.5, -1.0, 0.25, 0.75, -0.5, 0.125];
+        let mat = MatrixI8::from_f32(2, 3, &vals).unwrap();
+        let x = [1.0f32, 2.0, -4.0];
+        let mut out = [0.0f32; 2];
+        mat.matvec_add(&x, Some(&[0.1, -0.2]), &mut out);
+        // Row 0: 0.5*1 - 1.0*2 + 0.25*(-4) + 0.1 = -2.4
+        // Row 1: 0.75*1 - 0.5*2 + 0.125*(-4) - 0.2 = -0.95
+        assert!((out[0] - (-2.4)).abs() < 0.05, "got {}", out[0]);
+        assert!((out[1] - (-0.95)).abs() < 0.05, "got {}", out[1]);
+    }
+}

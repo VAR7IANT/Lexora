@@ -1,7 +1,13 @@
 use std::collections::HashMap;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use lexora_dictionary::{Entry, EntryKind, EntrySource, Hlc};
 use lexora_engine::{Engine, EngineError, FieldKind, InputContext, Query};
+use lexora_intelligence::{
+    canonical_frequency_key, detect_protected_entity, CandidateOrigin, FuzzyPinyinConfig,
+    IntelligenceConfig, IntelligencePipeline,
+};
 use lexora_rime::{RimeEngine, MAX_CANDIDATES, MAX_INPUT_BYTES};
 
 use crate::english;
@@ -33,7 +39,10 @@ pub(crate) enum Key {
 impl Key {
     pub(crate) fn decode(kind: u32, value: u32) -> Option<Self> {
         Some(match kind {
-            1 if (b'a' as u32..=b'z' as u32).contains(&value) || value == b'\'' as u32 => {
+            1 if (b'a' as u32..=b'z' as u32).contains(&value)
+                || (b'0' as u32..=b'9' as u32).contains(&value)
+                || value == b'\'' as u32 =>
+            {
                 Self::Letter(char::from_u32(value)?)
             }
             2 if value == 0 => Self::Backspace,
@@ -56,6 +65,8 @@ struct Candidate {
 
 pub(crate) struct Session {
     engine: RimeEngine,
+    aux_engine: Option<RimeEngine>,
+    intelligence: IntelligencePipeline,
     scope: Scope,
     chinese: bool,
     private: bool,
@@ -66,8 +77,9 @@ pub(crate) struct Session {
     remaining: usize,
     segment_selected: bool,
     candidates: Vec<Candidate>,
+    next_predictions: Vec<String>,
     commit: Option<String>,
-    pending_learning: Option<(String, String)>,
+    pending_learning: Option<(String, String, bool)>,
     manual: HashMap<String, Vec<String>>,
     frequencies: HashMap<String, HashMap<String, u32>>,
     english_frequencies: HashMap<String, u32>,
@@ -75,9 +87,11 @@ pub(crate) struct Session {
 }
 
 impl Session {
-    pub(crate) fn new(engine: RimeEngine) -> Self {
+    pub(crate) fn new(engine: RimeEngine, aux_engine: Option<RimeEngine>) -> Self {
         Self {
             engine,
+            aux_engine,
+            intelligence: IntelligencePipeline::new(IntelligenceConfig::default()),
             scope: Scope::Unknown,
             chinese: true,
             private: false,
@@ -88,6 +102,7 @@ impl Session {
             remaining: 0,
             segment_selected: false,
             candidates: Vec::new(),
+            next_predictions: Vec::new(),
             commit: None,
             pending_learning: None,
             manual: HashMap::new(),
@@ -97,29 +112,92 @@ impl Session {
         }
     }
 
+    fn input_context(&self) -> InputContext {
+        let field = match self.scope {
+            Scope::Sensitive => FieldKind::Password,
+            Scope::Text | Scope::Unknown => FieldKind::Normal,
+        };
+        InputContext::new(field, self.private || self.scope != Scope::Text)
+    }
+
     pub(crate) fn set_scope(&mut self, scope: Scope) {
         if self.scope != scope {
             self.reset();
             self.scope = scope;
+            if scope != Scope::Text {
+                self.intelligence.clear_short_context();
+                self.next_predictions.clear();
+            }
         }
     }
 
     pub(crate) fn set_learning(&mut self, enabled: bool) {
         self.pending_learning = None;
         self.learning = enabled;
+        self.intelligence.config.personalized_learning = enabled;
     }
 
     pub(crate) fn set_private(&mut self, enabled: bool) {
         if self.private != enabled {
             self.reset();
             self.private = enabled;
+            if enabled {
+                self.intelligence.clear_short_context();
+                self.next_predictions.clear();
+            }
         }
+    }
+
+    pub(crate) fn set_intelligence_enabled(&mut self, enabled: bool) {
+        self.intelligence.config.enabled = enabled;
+    }
+
+    pub(crate) fn set_fuzzy_pinyin(&mut self, enabled: bool) {
+        self.intelligence.config.fuzzy_pinyin = if enabled {
+            FuzzyPinyinConfig::all_enabled()
+        } else {
+            FuzzyPinyinConfig::default()
+        };
+    }
+
+    pub(crate) fn set_traditional(&mut self, enabled: bool) {
+        self.intelligence.config.traditional_chinese = enabled;
+    }
+
+    pub(crate) fn set_next_word_enabled(&mut self, enabled: bool) {
+        self.intelligence.config.next_word_prediction = enabled;
+        if !enabled {
+            self.next_predictions.clear();
+        }
+    }
+
+    pub(crate) fn set_neural_model_enabled(&mut self, enabled: bool) {
+        self.intelligence.config.neural_model = enabled;
+    }
+
+    pub(crate) fn load_model(
+        &mut self,
+        path: &Path,
+        expected_sha256: Option<&str>,
+    ) -> Result<(), SessionError> {
+        self.intelligence
+            .load_model_file(path, expected_sha256)
+            .map_err(|_| SessionError::BadArgument)
+    }
+
+    pub(crate) fn set_context(&mut self, text: Option<&str>) {
+        let ctx = self.input_context();
+        self.intelligence.set_short_context(&ctx, text);
+        self.refresh_next_predictions();
     }
 
     pub(crate) fn clear_learning(&mut self) {
         self.reset();
         self.frequencies.clear();
         self.english_frequencies.clear();
+        self.intelligence.personal.clear();
+        self.intelligence.clear_short_context();
+        self.next_predictions.clear();
         self.learned_count = 0;
     }
 
@@ -147,19 +225,31 @@ impl Session {
             if code.is_empty() {
                 return Err(SessionError::BadArgument);
             }
+            let canon = canonical_frequency_key(text);
             if let Some(count) = self
                 .frequencies
                 .get_mut(&code)
-                .and_then(|words| words.get_mut(text))
+                .and_then(|words| words.get_mut(&canon))
             {
                 *count = count.saturating_add(delta);
             } else if self.learned_count < MAX_LEARNED {
                 self.frequencies
-                    .entry(code)
+                    .entry(code.clone())
                     .or_default()
-                    .insert(text.to_owned(), delta);
+                    .insert(canon.clone(), delta);
                 self.learned_count += 1;
             }
+            let normal_ctx = InputContext::new(FieldKind::Normal, false);
+            self.intelligence.personal.record_direct(
+                &normal_ctx,
+                &code,
+                &canon,
+                delta,
+                false,
+                None,
+                None,
+                now_epoch_secs(),
+            );
             return Ok(());
         }
         Err(SessionError::BadArgument)
@@ -201,7 +291,16 @@ impl Session {
         }
         match key {
             Key::Toggle => true,
-            Key::Letter(ch) => self.chinese && (ch != '\'' || !self.raw.is_empty()),
+            Key::Letter(ch) => {
+                if !self.chinese {
+                    return false;
+                }
+                if ch == '\'' || ch.is_ascii_digit() {
+                    !self.raw.is_empty()
+                } else {
+                    true
+                }
+            }
             Key::Choose(index) => index < self.candidates.len(),
             Key::Previous => self.page > 0,
             Key::Next => self.remaining > (self.page + 1) * PAGE_SIZE,
@@ -238,7 +337,7 @@ impl Session {
                     && !self.segment_selected
                     && learnable_english(&self.raw);
                 let raw = std::mem::take(&mut self.raw);
-                let learn = eligible.then(|| (raw.clone(), raw.clone()));
+                let learn = eligible.then(|| (raw.clone(), raw.clone(), false));
                 self.reset();
                 self.commit = Some(raw);
                 self.pending_learning = learn;
@@ -266,21 +365,33 @@ impl Session {
         self.scope == Scope::Text && !self.private && !self.segment_selected
     }
 
+    fn rime_compatible(&self) -> bool {
+        !self.raw.is_empty()
+            && self
+                .raw
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b == b'\'')
+    }
+
     fn refresh(&mut self, restart: bool) -> Result<(), EngineError> {
         if self.raw.is_empty() {
             self.reset();
             return Ok(());
         }
-        let context =
-            InputContext::new(FieldKind::Normal, self.private || self.scope != Scope::Text);
-        let query = Query::new(&self.raw, 0, &context);
-        if restart {
-            self.engine.candidates(&query)?;
+        if self.rime_compatible() {
+            let context = self.input_context();
+            let query = Query::new(&self.raw, 0, &context);
+            if restart {
+                self.engine.candidates(&query)?;
+            } else {
+                self.engine.update_composition(&query)?;
+            }
+            self.refresh_preedit()?;
         } else {
-            self.engine.update_composition(&query)?;
+            self.engine.reset();
+            self.preedit = self.raw.clone();
         }
         self.page = 0;
-        self.refresh_preedit()?;
         self.read_page()
     }
 
@@ -290,8 +401,156 @@ impl Session {
     }
 
     fn read_page(&mut self) -> Result<(), EngineError> {
-        // Keep the native selection indices valid after sorting and adding words.
         let offset = self.page * PAGE_SIZE;
+
+        // During partial segmented selection, strictly preserve native Rime behavior!
+        if self.segment_selected || !self.intelligence.config.enabled {
+            return self.read_page_legacy(offset);
+        }
+
+        let code = self.personalize().then(|| compact(&self.raw));
+        let manual_words: Vec<String> = code
+            .as_ref()
+            .and_then(|c| self.manual.get(c))
+            .cloned()
+            .unwrap_or_default();
+        let frequencies = code.as_ref().and_then(|c| self.frequencies.get(c)).cloned();
+        let (english_front, english_after_first) = self.english_suggestions();
+
+        let native = if self.rime_compatible() {
+            self.engine.candidate_page(0, 32)?
+        } else {
+            Vec::new()
+        };
+        let native_texts: Vec<String> = native.into_iter().map(|c| c.text).collect();
+        let ctx = self.input_context();
+        let now_sec = now_epoch_secs();
+        let aux = &mut self.aux_engine;
+
+        let mut ranked = self.intelligence.rank(
+            &self.raw,
+            &ctx,
+            &native_texts,
+            &manual_words,
+            now_sec,
+            |alt_py, limit| query_aux_rime(aux, alt_py, limit),
+        );
+
+        // Apply session frequency map (preserving exact existing frequency-boost contract in c_abi.rs)
+        if let Some(counts) = frequencies.as_ref() {
+            ranked.sort_by(|a, b| {
+                let am = matches!(a.origin, CandidateOrigin::ManualUser);
+                let bm = matches!(b.origin, CandidateOrigin::ManualUser);
+                bm.cmp(&am).then_with(|| {
+                    let fa = counts
+                        .get(&canonical_frequency_key(&a.text))
+                        .copied()
+                        .unwrap_or(0);
+                    let fb = counts
+                        .get(&canonical_frequency_key(&b.text))
+                        .copied()
+                        .unwrap_or(0);
+                    fb.cmp(&fa).then_with(|| b.score.total_cmp(&a.score))
+                })
+            });
+        }
+
+        let has_mixed_top = ranked.first().is_some_and(|c| {
+            matches!(
+                c.origin,
+                CandidateOrigin::MixedEnZh | CandidateOrigin::ProtectedEntity
+            )
+        });
+
+        let mut final_list: Vec<Candidate> = Vec::with_capacity(ranked.len() + 6);
+        let push_unique = |list: &mut Vec<Candidate>, cand: Candidate| {
+            if !list.iter().any(|c| c.text == cand.text) {
+                list.push(cand);
+            }
+        };
+
+        // Preserve manual words first
+        for word in &manual_words {
+            push_unique(
+                &mut final_list,
+                Candidate {
+                    text: word.clone(),
+                    native_index: None,
+                },
+            );
+        }
+
+        // Pure English near-matches go front ONLY when input is NOT mixed EN-ZH,
+        // NOT a jianpin/domain lexicon match, and NOT a pinyin typo correction
+        // (while still keeping exact/prefix/learned English words and pure English typos like `pyhton`).
+        let top_is_zh_enhanced = ranked.first().is_some_and(|c| {
+            matches!(
+                c.origin,
+                CandidateOrigin::PinyinCorrected | CandidateOrigin::DomainOrJianpin
+            )
+        });
+        let raw_is_exact_or_prefix_eng = english_front.iter().any(|w| {
+            w == &self.raw || w.starts_with(&self.raw) || self.english_frequencies.contains_key(w)
+        });
+        if !has_mixed_top
+            && !english_front.is_empty()
+            && (!top_is_zh_enhanced
+                || raw_is_exact_or_prefix_eng
+                || detect_protected_entity(&self.raw).is_some())
+        {
+            for w in &english_front {
+                push_unique(
+                    &mut final_list,
+                    Candidate {
+                        text: w.clone(),
+                        native_index: None,
+                    },
+                );
+            }
+        }
+
+        let mut ranked_iter = ranked.into_iter().map(|c| Candidate {
+            text: c.text,
+            native_index: c.native_index,
+        });
+        if !english_after_first.is_empty() {
+            if let Some(first) = ranked_iter.next() {
+                push_unique(&mut final_list, first);
+            }
+            for w in &english_after_first {
+                push_unique(
+                    &mut final_list,
+                    Candidate {
+                        text: w.clone(),
+                        native_index: None,
+                    },
+                );
+            }
+        }
+        for c in ranked_iter {
+            push_unique(&mut final_list, c);
+        }
+        // Any remaining English suggestions go after Chinese candidates
+        for w in &english_front {
+            push_unique(
+                &mut final_list,
+                Candidate {
+                    text: w.clone(),
+                    native_index: None,
+                },
+            );
+        }
+
+        self.remaining = final_list.len();
+        self.candidates = final_list
+            .into_iter()
+            .skip(offset)
+            .take(PAGE_SIZE)
+            .collect();
+        Ok(())
+    }
+
+    fn read_page_legacy(&mut self, offset: usize) -> Result<(), EngineError> {
         let code = self.personalize().then(|| compact(&self.raw));
         let manual = code.as_ref().and_then(|code| self.manual.get(code));
         let frequencies = code.as_ref().and_then(|code| self.frequencies.get(code));
@@ -374,7 +633,11 @@ impl Session {
     }
 
     fn english_suggestions(&self) -> (Vec<String>, Vec<String>) {
-        if self.segment_selected || self.raw.len() < 3 || self.raw.contains('\'') {
+        if self.segment_selected
+            || self.raw.len() < 3
+            || self.raw.contains('\'')
+            || !self.raw.bytes().all(|b| b.is_ascii_lowercase())
+        {
             return (Vec::new(), Vec::new());
         }
         let empty = HashMap::new();
@@ -388,7 +651,6 @@ impl Session {
             return (Vec::new(), Vec::new());
         }
         if english::is_valid_full_pinyin(&self.raw) {
-            // Keep Chinese candidate #1 intact; offer exact/prefix English hints right after it.
             let hints = matches
                 .into_iter()
                 .filter(|(_, tier)| *tier <= 1)
@@ -398,8 +660,6 @@ impl Session {
             return (Vec::new(), hints);
         }
         if self.raw.len() == 3 {
-            // For 3-letter non-pinyin inputs, only surface exact English words so
-            // 3-letter Chinese initials (e.g. srf/jsj/tsg) remain untouched.
             let exact: Vec<_> = matches
                 .into_iter()
                 .filter(|(_, tier)| *tier == 0)
@@ -407,24 +667,28 @@ impl Session {
                 .collect();
             return (exact, Vec::new());
         }
-        // Non-pinyin 4+ letter English word, prefix, or typo near-match: put front and center.
         let front = matches.into_iter().map(|(w, _)| w).collect();
         (front, Vec::new())
     }
 
     fn select(&mut self, index: usize) -> Result<(), EngineError> {
         let chosen = &self.candidates[index];
+        let was_non_top1 = self.page > 0 || index > 0;
         let eligible = self.learning
             && self.personalize()
             && (learnable(&chosen.text) || learnable_english(&chosen.text));
+        let chosen_text = chosen.text.clone();
         let result = match chosen.native_index {
-            Some(index) => self.engine.select_candidate(index)?,
-            None => Some(chosen.text.clone()),
+            Some(idx) => self.engine.select_candidate(idx)?,
+            None => Some(chosen_text.clone()),
         };
         if let Some(text) = result {
-            let learn =
-                (eligible && text == chosen.text).then(|| (compact(&self.raw), text.clone()));
+            let learn = (eligible && text == chosen_text)
+                .then(|| (compact(&self.raw), text.clone(), was_non_top1));
             self.reset();
+            let ctx = self.input_context();
+            self.intelligence.append_short_context(&ctx, &text);
+            self.refresh_next_predictions();
             self.commit = Some(text);
             self.pending_learning = learn;
         } else {
@@ -436,10 +700,29 @@ impl Session {
         Ok(())
     }
 
+    fn refresh_next_predictions(&mut self) {
+        let ctx = self.input_context();
+        self.next_predictions = self.intelligence.predict_next(&ctx, now_epoch_secs(), 5);
+    }
+
     pub(crate) fn finish_commit(&mut self, inserted: bool) {
         self.commit = None;
-        if let Some((code, text)) = self.pending_learning.take().filter(|_| inserted) {
+        if let Some((code, text, was_non_top1)) = self.pending_learning.take().filter(|_| inserted)
+        {
             let _ = self.record_learned(&code, &text, 1);
+            if was_non_top1 && learnable(&text) {
+                let ctx = self.input_context();
+                self.intelligence.personal.record_direct(
+                    &ctx,
+                    &code,
+                    &canonical_frequency_key(&text),
+                    1,
+                    true,
+                    None,
+                    None,
+                    now_epoch_secs(),
+                );
+            }
         }
     }
 
@@ -458,9 +741,38 @@ impl Session {
             1 => Some(&self.preedit),
             2 => self.candidates.get(index).map(|c| c.text.as_str()),
             3 => self.commit.as_deref(),
+            4 => self.next_predictions.get(index).map(String::as_str),
             _ => None,
         }
     }
+}
+
+fn query_aux_rime(aux: &mut Option<RimeEngine>, pinyin: &str, limit: usize) -> Vec<String> {
+    let Some(engine) = aux.as_mut() else {
+        return Vec::new();
+    };
+    if pinyin.is_empty()
+        || pinyin.len() > MAX_INPUT_BYTES
+        || !pinyin.bytes().all(|b| b.is_ascii_lowercase() || b == b'\'')
+    {
+        return Vec::new();
+    }
+    let ctx = InputContext::new(FieldKind::Normal, true);
+    let q = Query::new(pinyin, limit, &ctx);
+    let out = engine
+        .candidates(&q)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|c| c.text)
+        .collect();
+    engine.reset();
+    out
+}
+
+fn now_epoch_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 fn compact(code: &str) -> String {

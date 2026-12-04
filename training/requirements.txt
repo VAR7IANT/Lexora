@@ -1,0 +1,9 @@
+# Pinned training dependencies (local CPU & Google Colab GPU)
+numpy==2.1.3
+requests==2.32.4
+pyarrow==18.1.0
+scikit-learn==1.6.1
+lightgbm==4.6.0
+pytest==8.3.5
+# Note: torch is preinstalled on Google Colab GPU runtimes (CUDA-matched).
+# For local CPU-only verification, install torch>=2.5.0 if running neural scripts locally.

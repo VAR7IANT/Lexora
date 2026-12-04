@@ -1,0 +1,22 @@
+{
+  "stage": "phase_e_gru_full",
+  "gpu": "A100",
+  "gpu_fallback": ["A100", "L4", "T4"],
+  "stage_max_cu": 25.0,
+  "estimated_cost_cu": 2.0,
+  "max_duration_sec": 2400,
+  "arch": "gru",
+  "vocab_size": 5500,
+  "hidden_dim": 384,
+  "num_layers": 2,
+  "num_heads": 4,
+  "seq_len": 64,
+  "batch_size": 512,
+  "max_steps": 10000,
+  "eval_every": 1000,
+  "patience": 4,
+  "lr": 0.0025,
+  "wiki_max_docs": 250000,
+  "seed": 42,
+  "next_stage": "phase_e_transformer_full"
+}

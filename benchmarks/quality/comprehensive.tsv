@@ -1,0 +1,332 @@
+# Lexora Comprehensive Input Quality Benchmark v1.0 (MIT OR Apache-2.0)
+# Format: group<TAB>context(- for none)<TAB>input<TAB>expected
+# Strictly held out from all training corpora. Zero real user data.
+#
+# === 1. 单字输入 (20) ===
+单字输入	-	wo	我
+单字输入	-	ni	你
+单字输入	-	ta	他
+单字输入	-	de	的
+单字输入	-	shi	是
+单字输入	-	bu	不
+单字输入	-	zai	在
+单字输入	-	you	有
+单字输入	-	ren	人
+单字输入	-	zhong	中
+单字输入	-	da	大
+单字输入	-	shang	上
+单字输入	-	lai	来
+单字输入	-	hao	好
+单字输入	-	xiang	想
+单字输入	-	shuo	说
+单字输入	-	kan	看
+单字输入	-	zuo	做
+单字输入	-	xin	新
+单字输入	-	kuai	快
+# === 2. 高频词 (30) ===
+高频词	-	nihao	你好
+高频词	-	xiexie	谢谢
+高频词	-	shijie	世界
+高频词	-	jintian	今天
+高频词	-	mingtian	明天
+高频词	-	zuotian	昨天
+高频词	-	xianzai	现在
+高频词	-	shijian	时间
+高频词	-	wenti	问题
+高频词	-	gongzuo	工作
+高频词	-	xuexi	学习
+高频词	-	shenghuo	生活
+高频词	-	pengyou	朋友
+高频词	-	gongsi	公司
+高频词	-	xiangmu	项目
+高频词	-	fangfa	方法
+高频词	-	jieguo	结果
+高频词	-	xuyao	需要
+高频词	-	keyi	可以
+高频词	-	yinwei	因为
+高频词	-	suoyi	所以
+高频词	-	danshi	但是
+高频词	-	ruguo	如果
+高频词	-	yijing	已经
+高频词	-	kaishi	开始
+高频词	-	wancheng	完成
+高频词	-	shurufa	输入法
+高频词	-	putonghua	普通话
+高频词	-	weixin	微信
+高频词	-	diannao	电脑
+# === 3. 日常短句 (25) ===
+日常短句	-	jintianzenmeyang	今天怎么样
+日常短句	-	womenzouba	我们走吧
+日常短句	-	qingdengyixia	请等一下
+日常短句	-	meiyouwenti	没有问题
+日常短句	-	zhenshihenhao	真是很好
+日常短句	-	nixianzaiyoukongma	你现在有空吗
+日常短句	-	woyijingdaole	我已经到了
+日常短句	-	mingtianjian	明天见
+日常短句	-	zaoshanghao	早上好
+日常短句	-	wanshanghao	晚上好
+日常短句	-	zhunishunli	祝你顺利
+日常短句	-	feichangganxie	非常感谢
+日常短句	-	buhaoyisi	不好意思
+日常短句	-	wohaimeichifan	我还没吃饭
+日常短句	-	jintianhenleng	今天很冷
+日常短句	-	qingfageiwo	请发给我
+日常短句	-	wozhidaole	我知道了
+日常短句	-	zhegezenmeyong	这个怎么用
+日常短句	-	tashuodehendui	他说得很对
+日常短句	-	womenyiqiquba	我们一起去吧
+日常短句	-	xianzaikaishiba	现在开始吧
+日常短句	-	jidebaocunwenjian	记得保存文件
+日常短句	-	qingkanyixiazheli	请看一下这里
+日常短句	-	womashanghuilai	我马上回来
+日常短句	-	xiexienidebangzhu	谢谢你的帮助
+# === 4. 长句 (25) ===
+长句	-	womingtianyaoqubeijing	我明天要去北京
+长句	-	jintiantianqihenhao	今天天气很好
+长句	-	qingbangwodakaiwenjian	请帮我打开文件
+长句	-	womenwanshangyiqichifan	我们晚上一起吃饭
+长句	-	wozaitushuguanxuexi	我在图书馆学习
+长句	-	woquchaoshimaidianpingguo	我去超市买点苹果
+长句	-	qingjiangwenjianbaocundaozhuomian	请将文件保存到桌面
+长句	-	shujubixuliuzaibenji	数据必须留在本机
+长句	-	qingwenzhegefanganzenmezhixing	请问这个方案怎么执行
+长句	-	mingtianshangwuyouyigehuiyi	明天上午有一个会议
+长句	-	womenxuyaozhezhouwanzhengceshi	我们需要这周完整测试
+长句	-	zhegeruanjianzhichiwanquanlixianshiyong	这个软件支持完全离线使用
+长句	-	qingzaixiabanzhiqianfawoyifenbaogao	请在下班之前发我一份报告
+长句	-	wogangcaikandaoleyigehenyouyisidewenzhang	我刚才看到了一个很有意思的文章
+长句	-	ruguoyudaowentiqingsuishilianxiwomen	如果遇到问题请随时联系我们
+长句	-	zhegedaimacangkuyijingwanchenglechushihua	这个代码仓库已经完成了初始化
+长句	-	womenjihuazaiyigeyueneifabuxinbanben	我们计划在一个月内发布新版本
+长句	-	fuwuqideyunxingzhuangtaimuqianfeichangwending	服务器的运行状态目前非常稳定
+长句	-	dajiazaishiyongguochengzhongyourenhejianyi	大家在使用过程中有任何建议
+长句	-	qingquebaonideshujuyijingzuohaolebeifen	请确保你的数据已经做好了备份
+长句	-	jintianxiawuwomenyaotaolunchanpinjiegou	今天下午我们要讨论产品结构
+长句	-	zhegesuanfazaiyibanshebeishangyenengkuaisuyunxing	这个算法在一般设备上也能快速运行
+长句	-	suoyougerenxinxiqiebuyaoshangchuandaoyunduan	所有个人信息切不要上传到云端
+长句	-	womenxuyaojinyibuyouhuahouxuancipaixuxiaoguo	我们需要进一步优化候选词排序效果
+长句	-	zhexiangrenwuyujizaimingtianxiawuquanbuwancheng	这项任务预计在明天下午全部完成
+# === 5. 简拼与混合简拼 (30) ===
+简拼	-	nh	你好
+简拼	-	sj	世界
+简拼	-	xx	谢谢
+简拼	-	zsh	早上好
+简拼	-	srf	输入法
+简拼	-	jsj	计算机
+简拼	-	wx	微信
+简拼	-	tsg	图书馆
+简拼	-	wsm	为什么
+简拼	-	wzd	我知道
+简拼	-	jntq	今天天气
+简拼	-	wxyg	我想要个
+简拼	-	bjsj	北京时间
+简拼	-	dz	地址
+简拼	-	fwq	服务器
+简拼	-	sjk	数据库
+简拼	-	rgzn	人工智能
+简拼	-	czxt	操作系统
+简拼	-	rjgc	软件工程
+简拼	-	wlxy	网络协议
+简拼	-	yhsj	用户数据
+简拼	-	zmy	怎么样
+简拼	-	mywt	没有问题
+简拼	-	bhy	不好意思
+简拼	-	fcgx	非常感谢
+简拼	-	mtj	明天见
+简拼	-	jintq	今天天气
+简拼	-	shurf	输入法
+简拼	-	fuwq	服务器
+简拼	-	shujk	数据库
+# === 6. 错拼纠错 (30) ===
+错拼	-	nihaoo	你好
+错拼	-	jintain	今天
+错拼	-	surufa	输入法
+错拼	-	shjiei	世界
+错拼	-	xieixe	谢谢
+错拼	-	beijign	北京
+错拼	-	putonguha	普通话
+错拼	-	jihsu	技术
+错拼	-	dainnao	电脑
+错拼	-	nioa	鸟
+错拼	-	zongguo	中国
+错拼	-	diannaoo	电脑
+错拼	-	fuwuqiq	服务器
+错拼	-	shujkuu	数据库
+错拼	-	xuweixi	学习
+错拼	-	gonguzo	工作
+错拼	-	mingtain	明天
+错拼	-	wanshnag	晚上
+错拼	-	pengoyu	朋友
+错拼	-	kaifaa	开发
+错拼	-	chengux	程序
+错拼	-	xitnog	系统
+错拼	-	wangulo	网络
+错拼	-	jiamii	加密
+错拼	-	suanaf	算法
+错拼	-	moxign	模型
+错拼	-	cesih	测试
+错拼	-	wenjain	文件
+错拼	-	baogaoo	报告
+错拼	-	jiedain	节点
+# === 7. 模糊音 (20) ===
+模糊音	-	zongguo	中国
+模糊音	-	sijie	世界
+模糊音	-	cengxu	程序
+模糊音	-	lanfang	南方
+模糊音	-	nilaoshi	李老师
+模糊音	-	fafang	花房
+模糊音	-	rengmin	人民
+模糊音	-	xingxi	信息
+模糊音	-	renzeng	认真
+模糊音	-	senghuo	生活
+模糊音	-	zongxin	中心
+模糊音	-	xinsi	形式
+模糊音	-	shenlin	森林
+模糊音	-	yingyue	音乐
+模糊音	-	sijian	时间
+模糊音	-	zhiji	自己
+模糊音	-	sufu	舒服
+模糊音	-	chanyu	参与
+模糊音	-	jinshen	精神
+模糊音	-	huangfa	方法
+# === 8. 专业术语 (35) ===
+专业术语	-	shujuku	数据库
+专业术语	-	jisuanji	计算机
+专业术语	-	xiecheng	协程
+专业术语	-	jiazaiqi	加载器
+专业术语	-	tongbuxieyi	同步协议
+专业术语	-	duandaoduanjiami	端到端加密
+专业术语	-	miyuejianyan	密钥检验
+专业术语	-	shuzhuangjiegou	树状结构
+专业术语	-	rongqihua	容器化
+专业术语	-	weifuwu	微服务
+专业术语	-	fanxiangdaili	反向代理
+专业术语	-	fuzaijunheng	负载均衡
+专业术语	-	fenbushixitong	分布式系统
+专业术语	-	dayuyanmoxing	大语言模型
+专业术语	-	shenduxuexi	深度学习
+专业术语	-	jiqixuexi	机器学习
+专业术语	-	shenjingwangluo	神经网络
+专业术语	-	lianghuayasuo	量化压缩
+专业术语	-	zhishizhengliu	知识蒸馏
+专业术语	-	tuiliyinqing	推理引擎
+专业术语	-	neicunxielou	内存泄漏
+专业术语	-	bingfaanquan	并发安全
+专业术语	-	bianyiqi	编译器
+专业术语	-	jieshiqi	解释器
+专业术语	-	zhizhen	指针
+专业术语	-	haxibiao	哈希表
+专业术语	-	erchashu	二叉树
+专业术语	-	dongtaiguihua	动态规划
+专业术语	-	tuxingchuliqi	图形处理器
+专业术语	-	fanghuoqiang	防火墙
+专业术语	-	shuziqianming	数字签名
+专业术语	-	gongyaojiami	公钥加密
+专业术语	-	rongduanjizhi	熔断机制
+专业术语	-	zengliangbeifen	增量备份
+专业术语	-	danyuanceshi	单元测试
+# === 9. 中英文混输 (30) ===
+中英文混输	-	aiwangguan	AI 网关
+中英文混输	-	pythonjiaoben	Python 脚本
+中英文混输	-	linuxxitong	Linux 系统
+中英文混输	-	windowskehuduan	Windows 客户端
+中英文混输	-	rustbianyiqi	Rust 编译器
+中英文混输	-	apisheji	API 设计
+中英文混输	-	jsonshuju	JSON 数据
+中英文混输	-	vpsbushu	VPS 部署
+中英文混输	-	dockerbushumysql	Docker 部署 MySQL
+中英文混输	-	githubshangdepr	GitHub 上的 PR
+中英文混输	-	vpszhichiipv6	VPS 支持 IPv6
+中英文混输	-	wozhengzaishiyongrustkaifashurufa	我正在使用 Rust 开发输入法
+中英文混输	-	apijiekoufanhuihttp403	API 接口返回 HTTP 403
+中英文混输	-	jintiandavalorant	今天打 Valorant
+中英文混输	-	rustyuyan	Rust 语言
+中英文混输	-	pythonhuanjing	Python 环境
+中英文混输	-	linuxmingling	Linux 命令
+中英文混输	-	dockerjingxiang	Docker 镜像
+中英文混输	-	mysqlshujuku	MySQL 数据库
+中英文混输	-	redisjiqun	Redis 集群
+中英文混输	-	nginxpeizhi	Nginx 配置
+中英文混输	-	gitfenzhi	Git 分支
+中英文混输	-	sshmiyao	SSH 密钥
+中英文混输	-	tlsjiami	TLS 加密
+中英文混输	-	onnxmoxing	ONNX 模型
+中英文混输	-	gpuxunlian	GPU 训练
+中英文混输	-	cputuili	CPU 推理
+中英文混输	-	sqlchaxun	SQL 查询
+中英文混输	-	macoskehuduan	macOS 客户端
+中英文混输	-	vscodechajian	VSCode 插件
+# === 10. 上下文语义消歧 (30) ===
+上下文消歧	我想买一台新的	diannao	电脑
+上下文消歧	服务器的	neicun	内存
+上下文消歧	今天需要完成一份	baogao	报告
+上下文消歧	我需要配置一个新的	jiedian	节点
+上下文消歧	请检查数据库的	suoyin	索引
+上下文消歧	这个程序出现了严重的	yichang	异常
+上下文消歧	我们要保护用户的	yinsi	隐私
+上下文消歧	请把代码提交到	cangku	仓库
+上下文消歧	医生建议他注意	xiuxi	休息
+上下文消歧	明天上午去银行办理	yewu	业务
+上下文消歧	这家餐厅的味道非常	bucuoo	不错
+上下文消歧	今天天气很冷记得多穿	yifu	衣服
+上下文消歧	服务器磁盘空间已经	buzu	不足
+上下文消歧	我们需要优化算法的	xiaolv	效率
+上下文消歧	请重启网络服务并检查	duankou	端口
+上下文消歧	模型在验证集上的	zhunquelv	准确率
+上下文消歧	这个接口返回了错误	zhuangtaima	状态码
+上下文消歧	请在终端里运行这个	jiaoben	脚本
+上下文消歧	今天晚上一起去看	dianying	电影
+上下文消歧	图书馆里非常安静适合	xuexi	学习
+上下文消歧	我们正在测试新的输入	yinqing	引擎
+上下文消歧	系统提示证书已经	guoqi	过期
+上下文消歧	请定期备份重要	shuju	数据
+上下文消歧	这个版本的性能有明显	tisheng	提升
+上下文消歧	我们需要排查内存	zhanyong	占用
+上下文消歧	请确保所有依赖都经过	shenji	审计
+上下文消歧	比赛的最终结果已经	gongbu	公布
+上下文消歧	请核对配置文件中的	canshu	参数
+上下文消歧	他在公司负责后端	jiagou	架构
+上下文消歧	这次更新修复了多个	loudong	漏洞
+# === 11. 多音字消歧 (15) ===
+多音字	-	yinhang	银行
+多音字	-	xingzou	行走
+多音字	-	zhongyao	重要
+多音字	-	chongfu	重复
+多音字	-	yinyue	音乐
+多音字	-	kuaile	快乐
+多音字	-	changdu	长度
+多音字	-	chengzhang	成长
+多音字	-	shuliang	数量
+多音字	-	shuxue	数学
+多音字	-	haishi	还是
+多音字	-	huanqian	还钱
+多音字	-	faxian	发现
+多音字	-	toufa	头发
+多音字	-	xiazai	下载
+# === 12. 低频词与新词 (15) ===
+低频词与新词	-	kaiyuan	开源
+低频词与新词	-	zhuanhuanqi	转换器
+低频词与新词	-	suanli	算力
+低频词与新词	-	zhinengti	智能体
+低频词与新词	-	duomotai	多模态
+低频词与新词	-	shengchengshi	生成式
+低频词与新词	-	weidiaoxunlian	微调训练
+低频词与新词	-	zhishiku	知识库
+低频词与新词	-	koubeijia	口碑佳
+低频词与新词	-	quzhongxinhua	去中心化
+低频词与新词	-	tuoguan	托管
+低频词与新词	-	mianfei	免费
+低频词与新词	-	baipishu	白皮书
+低频词与新词	-	shequ	社区
+低频词与新词	-	jiagoushi	架构师
+# === 13. 简繁体场景 (10) ===
+简繁体	-	ruanjian	软件
+简繁体	-	fuwuqi	服务器
+简繁体	-	wangluo	网络
+简繁体	-	chengxu	程序
+简繁体	-	shuju	数据
+简繁体	-	toufa	头发
+简繁体	-	fazhan	发展
+简繁体	-	xinxihua	信息化
+简繁体	-	yingjian	硬件
+简繁体	-	neicun	内存

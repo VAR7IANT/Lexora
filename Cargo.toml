@@ -5,6 +5,7 @@ members = [
     "core/desktop",
     "core/dictionary",
     "core/engine",
+    "core/intelligence",
     "core/keystore",
     "core/rime",
     "core/storage",
@@ -23,6 +24,7 @@ publish = false
 lexora-crypto = { path = "core/crypto" }
 lexora-dictionary = { path = "core/dictionary" }
 lexora-engine = { path = "core/engine" }
+lexora-intelligence = { path = "core/intelligence" }
 lexora-storage = { path = "core/storage" }
 lexora-sync = { path = "core/sync" }
 serde = { version = "1", features = ["derive"] }

@@ -1,0 +1,74 @@
+{
+  "initial_balance_cu": 199.99,
+  "max_total_spend_cu": 179.99,
+  "min_reserve_cu": 20.0,
+  "hard_floor_cu": 25.0,
+  "runs": [
+    {
+      "run_id": "phase_d_pilot_l4_20261204_182201",
+      "stage": "phase_d_pilot_l4",
+      "gpu_type": "L4",
+      "status": "failed: Command '['colab', 'new', '-s', 'lexora-phase-d-pilot-l4-182201', '--gpu', 'L4']' timed out after 180 seconds",
+      "start_time_utc": "2026-12-04T18:22:12Z",
+      "end_time_utc": "2026-12-04T18:25:22Z",
+      "start_balance_cu": 199.99,
+      "end_balance_cu": 199.99,
+      "observed_cu_delta": 0.0,
+      "session_cleaned": false,
+      "unattributed_drift_note": "Colab billing balance updates with a short delay; re-check later for settled delta."
+    },
+    {
+      "run_id": "phase_d_pilot_l4_20261204_182749",
+      "stage": "phase_d_pilot_l4",
+      "gpu_type": "T4",
+      "status": "completed",
+      "start_time_utc": "2026-12-04T18:27:57Z",
+      "end_time_utc": "2026-12-04T18:31:49Z",
+      "start_balance_cu": 199.99,
+      "end_balance_cu": 199.99,
+      "observed_cu_delta": 0.0,
+      "session_cleaned": true,
+      "unattributed_drift_note": "Colab billing balance updates with a short delay; re-check later for settled delta."
+    },
+    {
+      "run_id": "phase_e_gru_full_20261204_183704",
+      "stage": "phase_e_gru_full",
+      "gpu_type": "T4",
+      "status": "failed: Command failed (rc=1): colab exec -s lexora-phase-e-gru-full-183704 -f D:\\Lexora\\training\\runs\\phase_e_gru_full_20261204_183704\\artifacts\\remote_driver.py",
+      "start_time_utc": "2026-12-04T18:37:12Z",
+      "end_time_utc": "2026-12-04T18:38:37Z",
+      "start_balance_cu": 199.99,
+      "end_balance_cu": 199.99,
+      "observed_cu_delta": 0.0,
+      "session_cleaned": true,
+      "unattributed_drift_note": "Colab billing balance updates with a short delay; re-check later for settled delta."
+    },
+    {
+      "run_id": "phase_e_gru_full_20261204_183952",
+      "stage": "phase_e_gru_full",
+      "gpu_type": "T4",
+      "status": "failed: Command failed (rc=1): colab exec -s lexora-phase-e-gru-full-183952 --timeout 600 -f D:\\Lexora\\training\\runs\\phase_e_gru_full_20261204_183952\\artifacts\\remote_driver.py",
+      "start_time_utc": "2026-12-04T18:39:59Z",
+      "end_time_utc": "2026-12-04T19:03:00Z",
+      "start_balance_cu": 199.95,
+      "end_balance_cu": 199.54,
+      "observed_cu_delta": 0.41,
+      "session_cleaned": true,
+      "unattributed_drift_note": null
+    },
+    {
+      "run_id": "phase_e_gru_full_20261204_190429",
+      "stage": "phase_e_gru_full",
+      "gpu_type": "A100",
+      "status": "launching",
+      "start_time_utc": "2026-12-04T19:04:39Z",
+      "end_time_utc": null,
+      "start_balance_cu": 199.54,
+      "end_balance_cu": null,
+      "observed_cu_delta": null,
+      "session_cleaned": false,
+      "unattributed_drift_note": null
+    }
+  ],
+  "updated_at_utc": "2026-12-04T19:04:39Z"
+}

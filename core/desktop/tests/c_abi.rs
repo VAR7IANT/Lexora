@@ -1,10 +1,38 @@
 #![cfg(feature = "native")]
 #![allow(unsafe_code)]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
 use lexora_desktop::*;
+
+fn shared_bundle() -> &'static PathBuf {
+    static BUNDLE: OnceLock<(tempfile::TempDir, PathBuf)> = OnceLock::new();
+    &BUNDLE
+        .get_or_init(|| {
+            let temp = tempfile::tempdir().unwrap();
+            let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../rime/tests/data");
+            let deploy = temp.path().join("deploy");
+            let bundle = temp.path().join("bundle");
+            std::fs::create_dir(&deploy).unwrap();
+            std::fs::create_dir(&bundle).unwrap();
+            let tool =
+                std::env::var_os("LEXORA_RIME_DEPLOYER").unwrap_or_else(|| "rime_deployer".into());
+            let result = Command::new(tool)
+                .arg("--build")
+                .args([&deploy, &fixture, &bundle])
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            (temp, bundle)
+        })
+        .1
+}
 
 fn key(id: u64, kind: u32, value: u32) -> LexoraState {
     let mut state = LexoraState::default();
@@ -43,24 +71,7 @@ fn text(id: u64, field: u32, index: u32) -> String {
 
 #[test]
 fn abi_composes_and_applies_learning_only_after_opt_in_and_insertion() {
-    let temp = tempfile::tempdir().unwrap();
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../rime/tests/data");
-    let deploy = temp.path().join("deploy");
-    let bundle = temp.path().join("bundle");
-    std::fs::create_dir(&deploy).unwrap();
-    std::fs::create_dir(&bundle).unwrap();
-    let tool = std::env::var_os("LEXORA_RIME_DEPLOYER").unwrap_or_else(|| "rime_deployer".into());
-    let result = Command::new(tool)
-        .arg("--build")
-        .args([&deploy, &fixture, &bundle])
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-
+    let bundle = shared_bundle();
     let path = bundle.to_str().unwrap();
     let mut session = 0;
     assert_eq!(lexora_abi_version(), 1);
@@ -246,4 +257,89 @@ fn abi_composes_and_applies_learning_only_after_opt_in_and_insertion() {
     }
     assert_eq!(lexora_close(session), -2);
     assert!(!bundle.join(".lexora-no-user-data").exists());
+}
+
+#[test]
+fn intelligence_features_toggles_context_and_corrupt_model_fallback() {
+    let temp = tempfile::tempdir().unwrap();
+    let bundle = shared_bundle();
+    let path = bundle.to_str().unwrap();
+    let mut session = 0;
+    assert_eq!(
+        unsafe { lexora_open(path.as_ptr(), path.len() as u32, &mut session) },
+        0
+    );
+    assert_eq!(lexora_set_scope(session, 1), 0);
+
+    // 1. Corrupt / missing model MUST fail safely and NEVER break input
+    let bad_model = temp.path().join("corrupt.lxmd");
+    std::fs::write(&bad_model, b"NOT_VALID_LXMD_DATA").unwrap();
+    let bad_str = bad_model.to_str().unwrap();
+    assert_ne!(
+        unsafe {
+            lexora_load_model(
+                session,
+                bad_str.as_ptr(),
+                bad_str.len() as u32,
+                std::ptr::null(),
+                0,
+            )
+        },
+        0
+    );
+    type_code(session, "nihao");
+    assert_eq!(text(session, 2, 0), "你好");
+    assert_eq!(lexora_reset(session), 0);
+
+    // 2. Mixed EN-ZH composition works offline
+    type_code(session, "aiwangguan");
+    assert_eq!(text(session, 2, 0), "AI 网关");
+    assert_eq!(lexora_reset(session), 0);
+
+    // 3. Jianpin expansion works offline
+    type_code(session, "jntq");
+    assert_eq!(text(session, 2, 0), "今天天气");
+    assert_eq!(lexora_reset(session), 0);
+
+    // 4. Next-word association works in normal field and is blocked in privacy/sensitive mode
+    let ctx = "服务器";
+    assert_eq!(
+        unsafe { lexora_set_context(session, ctx.as_ptr(), ctx.len() as u32) },
+        0
+    );
+    let pred0 = text(session, 4, 0);
+    assert!(
+        !pred0.is_empty(),
+        "expected next-word prediction after 服务器"
+    );
+
+    // Privacy mode MUST drop context and predictions immediately
+    assert_eq!(lexora_option(session, 2, 1), 0);
+    assert_eq!(text(session, 4, 0), "");
+    assert_eq!(lexora_option(session, 2, 0), 0);
+
+    // Sensitive field (password box) MUST block context and predictions
+    assert_eq!(lexora_set_scope(session, 2), 0);
+    assert_eq!(
+        unsafe { lexora_set_context(session, ctx.as_ptr(), ctx.len() as u32) },
+        0
+    );
+    assert_eq!(text(session, 4, 0), "");
+    assert_eq!(lexora_set_scope(session, 1), 0);
+
+    // 5. Traditional Chinese toggle converts regional & one-to-many terms cleanly
+    assert_eq!(lexora_option(session, 5, 1), 0);
+    type_code(session, "fuwuqi");
+    assert_eq!(text(session, 2, 0), "伺服器");
+    assert_eq!(lexora_reset(session), 0);
+    assert_eq!(lexora_option(session, 5, 0), 0);
+
+    // 6. Master intelligence toggle disables enhancements and falls back to pure native Rime
+    assert_eq!(lexora_option(session, 3, 0), 0);
+    type_code(session, "nihao");
+    assert_eq!(text(session, 2, 0), "你好");
+    assert_eq!(lexora_reset(session), 0);
+    assert_eq!(lexora_option(session, 3, 1), 0);
+
+    assert_eq!(lexora_close(session), 0);
 }

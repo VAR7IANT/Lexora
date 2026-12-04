@@ -1,0 +1,81 @@
+{
+  "run_id": "phase_d_pilot_l4_20261204_182749",
+  "args": {
+    "arch": "gru",
+    "vocab_size": 5000,
+    "hidden_dim": 256,
+    "num_layers": 2,
+    "num_heads": 4,
+    "seq_len": 64,
+    "batch_size": 256,
+    "max_steps": 600,
+    "eval_every": 200,
+    "patience": 3,
+    "lr": 0.0025,
+    "wiki_max_docs": 25000,
+    "seed": 42,
+    "work_dir": "/content/lexora_work",
+    "out_dir": "/content/lexora_out",
+    "holdout": "/content/holdout.txt",
+    "git_sha": "90b861d",
+    "run_id": "phase_d_pilot_l4_20261204_182749"
+  },
+  "gpu_name": "Tesla T4",
+  "param_count": 2075016,
+  "data_stats": {
+    "wiki_docs_loaded": 25000,
+    "train_paragraphs": 140214,
+    "val_paragraphs": 4850,
+    "test_paragraphs": 4170,
+    "train_tokens": 14294833,
+    "val_tokens": 491941,
+    "test_tokens": 434802,
+    "vocab_size": 5000,
+    "leaked_dropped": 0,
+    "unigram_count": 25000,
+    "bigram_count": 28706,
+    "prep_seconds": 40.39
+  },
+  "best_step": 600,
+  "best_val_ppl": 87.141,
+  "test_ppl_fp32": 88.3524,
+  "test_ppl_int8": 88.0759,
+  "quantization_stats": {
+    "mean_rel_l2_error": 0.006459421757608652
+  },
+  "tokens_processed": 9830400,
+  "train_seconds": 44.24,
+  "avg_tokens_per_sec": 222204.7,
+  "vram_peak_mb": 1128.3,
+  "export": {
+    "path": "/content/lexora_out/phase_d_pilot_l4_20261204_182749.lxmd",
+    "file_bytes": 3084724,
+    "sha256": "5acc36633ed635b6dcb0caa82b1281eb3de39726f0469ce7b51179b0b0662b8a"
+  },
+  "history": [
+    {
+      "step": 200,
+      "train_loss": 4.8594,
+      "val_ppl": 131.266,
+      "tokens_per_sec": 246546.0,
+      "elapsed_sec": 13.3,
+      "vram_peak_mb": 1128.3
+    },
+    {
+      "step": 400,
+      "train_loss": 4.557,
+      "val_ppl": 95.045,
+      "tokens_per_sec": 237329.3,
+      "elapsed_sec": 27.6,
+      "vram_peak_mb": 1128.3
+    },
+    {
+      "step": 600,
+      "train_loss": 4.4404,
+      "val_ppl": 87.141,
+      "tokens_per_sec": 232811.5,
+      "elapsed_sec": 42.2,
+      "vram_peak_mb": 1128.3
+    }
+  ]
+}

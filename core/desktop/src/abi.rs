@@ -95,8 +95,13 @@ pub unsafe extern "C" fn lexora_open(path: *const u8, length: u32, id: *mut u64)
         // The registry lock also serializes ID allocation.
         let sequence = NEXT_SESSION.load(Ordering::Relaxed);
         NEXT_SESSION.store(sequence.checked_add(1).ok_or(LIMIT)?, Ordering::Relaxed);
-        let engine = RimeEngine::new(Path::new(path)).map_err(|_| BACKEND)?;
-        sessions.insert(sequence, Arc::new(Mutex::new(Session::new(engine))));
+        let bundle_path = Path::new(path);
+        let engine = RimeEngine::new(bundle_path).map_err(|_| BACKEND)?;
+        let aux_engine = RimeEngine::new(bundle_path).ok();
+        sessions.insert(
+            sequence,
+            Arc::new(Mutex::new(Session::new(engine, aux_engine))),
+        );
         // SAFETY: id was checked before creating the session.
         unsafe { id.write(sequence) };
         Ok(0)
@@ -134,10 +139,16 @@ pub extern "C" fn lexora_option(id: u64, option: u32, enabled: u32) -> i32 {
         if enabled > 1 {
             return Err(INVALID);
         }
+        let flag = enabled != 0;
         with_session(id, |session| {
             match option {
-                1 => session.set_learning(enabled != 0),
-                2 => session.set_private(enabled != 0),
+                1 => session.set_learning(flag),
+                2 => session.set_private(flag),
+                3 => session.set_intelligence_enabled(flag),
+                4 => session.set_fuzzy_pinyin(flag),
+                5 => session.set_traditional(flag),
+                6 => session.set_next_word_enabled(flag),
+                7 => session.set_neural_model_enabled(flag),
                 _ => return Err(INVALID),
             }
             Ok(0)
@@ -293,6 +304,58 @@ pub unsafe extern "C" fn lexora_record_learned(
         let text = unsafe { utf8(text, text_len, 1024) }?;
         with_session(id, |session| {
             session.record_learned(code, text, delta).map_err(error)?;
+            Ok(0)
+        })
+    })
+}
+
+/// Loads a verified offline `LXMD v1` model into the session.
+/// On failure (missing, corrupt, hash mismatch), returns an error while leaving
+/// existing input functionality unaffected (automatic fallback).
+///
+/// # Safety
+/// `path` is readable for `path_len` bytes. When `sha256_len > 0`, `sha256` is
+/// readable for `sha256_len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lexora_load_model(
+    id: u64,
+    path: *const u8,
+    path_len: u32,
+    sha256: *const u8,
+    sha256_len: u32,
+) -> i32 {
+    guard(|| {
+        let path = unsafe { utf8(path, path_len, 32767) }?;
+        let expected_sha = if sha256_len == 0 || sha256.is_null() {
+            None
+        } else {
+            Some(unsafe { utf8(sha256, sha256_len, 128) }?)
+        };
+        with_session(id, |session| {
+            session
+                .load_model(Path::new(path), expected_sha)
+                .map_err(error)?;
+            Ok(0)
+        })
+    })
+}
+
+/// Sets volatile short-term preceding text context (at most 32 chars kept in memory).
+/// Ignored and cleared automatically in sensitive fields or privacy mode.
+/// Pass `text_len == 0` (or `text == NULL`) to clear context.
+///
+/// # Safety
+/// When `text_len > 0`, `text` must be readable for `text_len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lexora_set_context(id: u64, text: *const u8, text_len: u32) -> i32 {
+    guard(|| {
+        let ctx_text = if text_len == 0 || text.is_null() {
+            None
+        } else {
+            Some(unsafe { utf8(text, text_len, 1024) }?)
+        };
+        with_session(id, |session| {
+            session.set_context(ctx_text);
             Ok(0)
         })
     })
