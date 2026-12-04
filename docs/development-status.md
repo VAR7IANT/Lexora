@@ -64,3 +64,9 @@ Linux x86_64 上复现了 `919efb0` 的 30 项测试和 `3bf264c` 的 56 项测�
 - SQLite 提供开发用 `PlainCodec` 和 `XChaChaCodec`。正式客户端的系统安全密钥存储、密钥恢复流程和清除学习数据仍待实现。
 - TXT/Rime 导出省略以 `#` 起始的普通词。此类词条可以通过 CSV 或 JSON 导出。使用电子表格打开 CSV 时应将词库字段作为纯文本导入。
 - SQLite 由单个词库实例串行写入。跨进程写入协调、导入峰值内存、平台隐私检测和产品日志行为仍待验收。
+
+## 2026-12-05 算法契约基础设施
+
+`core/engine::algorithm` 新增版本化的请求/候选身份、原生索引映射、可选离线排序适配器、单工作线程的超时/Busy 回退和无模型模式；`core/engine::model` 提供模型清单的结构与资源预算校验。已有 Engine/Candidate、桌面/Rime 选择链和 Cargo 清单均未改。提案仅定义/校验，清单尚不提供可信签名验证或权重装载。真实模型与硬内存隔离仍未实现。
+
+兼容测试和边界见 [算法接口](algorithm-interface.md)、[模型格式](model-format.md)、[并行交接](parallel-development.md)。Neon 尚未确认接口。个人词库管理和同步产品接线继续待完成。

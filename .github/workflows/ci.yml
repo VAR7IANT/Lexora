@@ -47,6 +47,9 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - if: hashFiles('Cargo.toml') != ''
         run: cargo test --workspace --locked
+      - if: runner.os == 'Linux'
+        name: 核心库无网络依赖
+        run: bash scripts/check-core-no-network.sh
       # 真实系统密钥库往返测试：macOS Keychain、Windows 凭据管理器。
       # Linux 运行器没有 Secret Service 会话，只跑模拟存储测试。
       - if: hashFiles('Cargo.toml') != '' && runner.os != 'Linux'
