@@ -74,7 +74,7 @@ codesign --force --sign - "$frameworks/librime.1.dylib"
 codesign --force --sign - "$core"
 codesign --force --sign - "$bundle"
 codesign --verify --deep --strict "$bundle"
-ditto -c -k --sequesterRsrc --keepParent "$bundle" "$root/release/Lexora-0.1.0-alpha.1-macos-$(uname -m).zip"
+ditto -c -k --sequesterRsrc --keepParent "$bundle" "$root/release/Lexora-0.1.0-alpha.2-macos-$(uname -m).zip"
 (
   cd "$vendor"
   ditto -c -k --keepParent "$source_data" "$root/release/Lexora-Rime-Sources.zip"

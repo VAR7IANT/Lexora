@@ -1,12 +1,31 @@
 //! Offline English prefix and near-match (Damerau-Levenshtein) suggester.
 //! Zero network calls, zero disk I/O, constant memory footprint.
 
+use std::cmp::Reverse;
+use std::collections::HashMap;
+
 const MAX_WORD_LEN: usize = 31;
 
-/// Returns up to `limit` English suggestions for a lowercase ASCII query.
+/// Returns up to `limit` English suggestions for a lowercase ASCII query from the
+/// built-in lexicon.
+#[cfg(test)]
+pub(crate) fn suggest(raw: &str, limit: usize) -> Vec<(&'static str, u8)> {
+    let empty = HashMap::new();
+    suggest_with_learned(raw, &empty, limit)
+        .into_iter()
+        .filter_map(|(w, tier)| LEXICON.iter().copied().find(|&s| s == w).map(|s| (s, tier)))
+        .collect()
+}
+
+/// Returns up to `limit` English suggestions combining user-learned English words
+/// (prioritized by frequency within each match tier) and the built-in lexicon.
 /// Ranks: 0 = exact match, 1 = prefix match, 2 = 1-edit typo/transposition,
 /// 3 = 2-edit near-match (for longer words sharing the first letter).
-pub(crate) fn suggest(raw: &str, limit: usize) -> Vec<(&'static str, u8)> {
+pub(crate) fn suggest_with_learned(
+    raw: &str,
+    learned: &HashMap<String, u32>,
+    limit: usize,
+) -> Vec<(String, u8)> {
     if limit == 0 || raw.len() < 2 || raw.len() > MAX_WORD_LEN {
         return Vec::new();
     }
@@ -18,7 +37,42 @@ pub(crate) fn suggest(raw: &str, limit: usize) -> Vec<(&'static str, u8)> {
     let allow_dist1 = qlen >= 3;
     let allow_dist2 = qlen >= 5;
 
-    let mut ranked: Vec<(u8, usize, usize, &'static str)> = Vec::new();
+    // Sort key: (tier, source_priority [0=learned, 1=static], secondary_penalty, freq_tiebreak)
+    let mut ranked: Vec<(u8, u8, usize, usize, &str)> = Vec::new();
+
+    for (word, &count) in learned {
+        if count == 0 {
+            continue;
+        }
+        let w = word.as_bytes();
+        let wlen = w.len();
+        if wlen == 0 || wlen > MAX_WORD_LEN || !w.iter().all(u8::is_ascii_lowercase) {
+            continue;
+        }
+        let freq_key = usize::MAX - usize::try_from(count).unwrap_or(usize::MAX);
+        if w == query {
+            ranked.push((0, 0, 0, freq_key, word.as_str()));
+            continue;
+        }
+        if wlen > qlen && w.starts_with(query) {
+            ranked.push((1, 0, wlen - qlen, freq_key, word.as_str()));
+            continue;
+        }
+        if allow_dist1 && qlen.abs_diff(wlen) <= 1 {
+            let d = osa_distance(query, w, 1);
+            if d == 1 {
+                let penalty = usize::from(w[0] != query[0]) * 50 + qlen.abs_diff(wlen);
+                ranked.push((2, 0, penalty, freq_key, word.as_str()));
+                continue;
+            }
+        }
+        if allow_dist2 && w[0] == query[0] && qlen.abs_diff(wlen) <= 2 {
+            let d = osa_distance(query, w, 2);
+            if d == 2 {
+                ranked.push((3, 0, qlen.abs_diff(wlen), freq_key, word.as_str()));
+            }
+        }
+    }
 
     for (freq_rank, &word) in LEXICON.iter().enumerate() {
         let w = word.as_bytes();
@@ -27,11 +81,11 @@ pub(crate) fn suggest(raw: &str, limit: usize) -> Vec<(&'static str, u8)> {
             continue;
         }
         if w == query {
-            ranked.push((0, 0, freq_rank, word));
+            ranked.push((0, 1, 0, freq_rank, word));
             continue;
         }
         if wlen > qlen && w.starts_with(query) {
-            ranked.push((1, wlen - qlen, freq_rank, word));
+            ranked.push((1, 1, wlen - qlen, freq_rank, word));
             continue;
         }
         if allow_dist1 && qlen.abs_diff(wlen) <= 1 {
@@ -39,25 +93,27 @@ pub(crate) fn suggest(raw: &str, limit: usize) -> Vec<(&'static str, u8)> {
             if d == 1 {
                 // Favor same starting letter for single-edit typos.
                 let penalty = usize::from(w[0] != query[0]) * 50 + qlen.abs_diff(wlen);
-                ranked.push((2, penalty, freq_rank, word));
+                ranked.push((2, 1, penalty, freq_rank, word));
                 continue;
             }
         }
         if allow_dist2 && w[0] == query[0] && qlen.abs_diff(wlen) <= 2 {
             let d = osa_distance(query, w, 2);
             if d == 2 {
-                ranked.push((3, qlen.abs_diff(wlen), freq_rank, word));
+                ranked.push((3, 1, qlen.abs_diff(wlen), freq_rank, word));
             }
         }
     }
 
-    ranked.sort_unstable_by_key(|&(tier, secondary, freq, _)| (tier, secondary, freq));
-    let mut out = Vec::with_capacity(limit);
-    for (tier, _, _, word) in ranked {
-        if out.iter().any(|&(existing, _)| existing == word) {
+    ranked.sort_unstable_by_key(|&(tier, src, secondary, freq, word)| {
+        (tier, src, secondary, freq, Reverse(word.len()))
+    });
+    let mut out: Vec<(String, u8)> = Vec::with_capacity(limit);
+    for (tier, _, _, _, word) in ranked {
+        if out.iter().any(|(existing, _)| existing == word) {
             continue;
         }
-        out.push((word, tier));
+        out.push((word.to_owned(), tier));
         if out.len() == limit {
             break;
         }
@@ -5293,5 +5349,29 @@ mod tests {
     #[test]
     fn pinyin_table_is_sorted() {
         assert!(PINYIN_SYLLABLES.windows(2).all(|w| w[0] < w[1]));
+    }
+
+    #[test]
+    fn suggests_learned_custom_english_words() {
+        let mut learned = HashMap::new();
+        learned.insert("nodeseek".to_owned(), 3);
+
+        let prefix = suggest_with_learned("nodes", &learned, 3);
+        assert_eq!(
+            prefix.first().map(|(w, t)| (w.as_str(), *t)),
+            Some(("nodeseek", 1))
+        );
+
+        let exact = suggest_with_learned("nodeseek", &learned, 3);
+        assert_eq!(
+            exact.first().map(|(w, t)| (w.as_str(), *t)),
+            Some(("nodeseek", 0))
+        );
+
+        let typo = suggest_with_learned("nodseek", &learned, 3);
+        assert_eq!(
+            typo.first().map(|(w, t)| (w.as_str(), *t)),
+            Some(("nodeseek", 2))
+        );
     }
 }

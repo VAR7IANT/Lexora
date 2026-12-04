@@ -1,11 +1,15 @@
 #include "common.h"
 #include "candidate_window.h"
 #include "learning_log.h"
+#include "updater.h"
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <initializer_list>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -26,14 +30,15 @@ using lexora_ui::measure_text;
 using lexora_ui::to_pixel;
 
 constexpr UINT kFirstId = 1000;
+constexpr UINT kMsgUpdateState = WM_APP + 1;
 constexpr wchar_t kAppTitle[] = L"Lexora 设置";
-constexpr wchar_t kVersion[] = L"0.1.0-alpha.1";
+constexpr wchar_t kVersion[] = L"0.1.0-alpha.2";
 
 enum Page : int { kLook, kInput, kPrivacy, kLearning, kSync, kAbout, kPageCount };
 const wchar_t* const kPageNames[kPageCount] = {L"外观", L"输入", L"隐私与学习", L"学习进度", L"词库与同步", L"关于"};
 
 enum class Kind { Nav, Segment, Toggle, Push, Danger };
-enum class Action { None, Clear, RefreshLog };
+enum class Action { None, Clear, RefreshLog, CheckUpdate, InstallUpdate };
 
 struct Control {
     HWND hwnd = nullptr;
@@ -106,6 +111,18 @@ Colors make_colors(bool dark) {
     };
 }
 
+struct UpdateState {
+    std::mutex mu;
+    bool busy = false;
+    bool has_update = false;
+    bool launch_ready = false;
+    lexora_updater::ReleaseInfo latest;
+    std::wstring summary = L"仅在你手动点击时联网检查 GitHub Release，安装前自动校验 SHA-256";
+    std::wstring downloaded_exe;
+    std::atomic<bool> cancel{false};
+    std::thread worker;
+};
+
 struct Ui {
     HWND hwnd = nullptr;
     UINT dpi = 96;
@@ -131,6 +148,10 @@ struct Ui {
     int scroll = 0;          // content scroll offset in pixels
     bool in_layout = false;
     bool show_focus = false;  // only show keyboard focus ring on Tab / arrow navigation
+    size_t update_row = static_cast<size_t>(-1);
+    size_t check_btn = static_cast<size_t>(-1);
+    size_t install_btn = static_cast<size_t>(-1);
+    UpdateState updater;
     lexora_learning::Summary learning;
     lexora_ui::CandidateWindow preview;
 };
@@ -329,7 +350,7 @@ void build_model(Ui& ui) {
 
     // 输入: how the keys work today, read-only.
     static const KeyRow kKeys[] = {
-        {L"切换中文 / 英文", L"任务栏的输入法图标同步切换", {L"Ctrl", L"空格"}},
+        {L"切换中文 / 英文", L"任务栏的输入法图标同步切换；Caps Lock / Shift 直接输出大写英文", {L"Ctrl", L"空格"}},
         {L"选择候选", L"空格选首选，数字键选对应候选", {L"空格", L"1–5"}},
         {L"翻页", L"每页 5 个候选，支持方向键和 PgUp / PgDn", {L"↑↓←→", L"PgUp/PgDn"}},
         {L"原样上屏字母", L"不转成中文，直接输入打过的字母", {L"Enter", nullptr}},
@@ -359,7 +380,8 @@ void build_model(Ui& ui) {
     add_push(ui, r, L"清除…", Kind::Danger, Action::Clear, true);
 
     // 学习进度与学习日志
-    add_row(ui, kLearning, RowKind::LearnOverview, L"学习概览", L"仅在普通文本输入框且开启学习时，按 Windows DPAPI 加密记录");
+    add_row(ui, kLearning, RowKind::LearnOverview, L"学习概览",
+            L"支持中英文常用词（如 nodeseek），自动忽略输入后立刻删除的误打词 · DPAPI 加密");
     r = add_row(ui, kLearning, RowKind::Setting, L"学习日志", L"按最近学习时间排序，展示已学词条与了解程度");
     add_push(ui, r, L"刷新", Kind::Push, Action::RefreshLog, true);
     add_push(ui, r, L"清空…", Kind::Danger, Action::Clear, true);
@@ -380,7 +402,12 @@ void build_model(Ui& ui) {
     // 关于
     add_row(ui, kAbout, RowKind::Setting, L"Lexora 拼音",
             std::wstring(L"版本 ") + kVersion + L" · Windows 桌面 Alpha");
-    add_row(ui, kAbout, RowKind::Setting, L"离线运行", L"输入法核心不含联网代码，不收集输入内容");
+    ui.update_row = add_row(ui, kAbout, RowKind::Setting, L"软件更新", ui.updater.summary);
+    add_push(ui, ui.update_row, L"检查更新", Kind::Push, Action::CheckUpdate, true);
+    ui.check_btn = ui.controls.size() - 1;
+    add_push(ui, ui.update_row, L"下载并安装", Kind::Push, Action::InstallUpdate, false);
+    ui.install_btn = ui.controls.size() - 1;
+    add_row(ui, kAbout, RowKind::Setting, L"离线运行", L"输入法核心不含联网代码；仅在手动点击检查更新时访问 GitHub Release");
     add_row(ui, kAbout, RowKind::Setting, L"设置保存位置", L"当前用户注册表 HKCU\\Software\\Lexora\\Alpha");
 }
 
@@ -986,15 +1013,17 @@ void paint(Ui& ui, HDC target) {
                 if (i > 0) {
                     cv.fill(RECT{lx, iy, rx, iy + 1}, 0.0f, c.card_border);
                 }
-                // Pinyin chip next to the learned word
+                // Pinyin chip (or "EN" badge for learned English words) next to the learned word
+                const bool is_eng = lexora_learning::is_learnable_english(entry.word);
+                const std::wstring chip_text = is_eng ? L"EN" : entry.code;
                 const SIZE word_sz = measure_text(dc, ui.body_bold, entry.word);
-                const SIZE code_sz = measure_text(dc, ui.caption, entry.code);
+                const SIZE code_sz = measure_text(dc, ui.caption, chip_text);
                 const int cx0 = lx + static_cast<int>(word_sz.cx) + s(10);
                 const int ch = s(20);
                 const int cy0 = iy + s(8);
                 const RECT code_chip{cx0, cy0, cx0 + static_cast<int>(code_sz.cx) + s(12), cy0 + ch};
                 cv.card(code_chip, static_cast<float>(s(4)), c.chip_border, c.chip_bg);
-                labels.push_back(Label{ui.caption, c.chip_text, entry.code, code_chip});
+                labels.push_back(Label{ui.caption, is_eng ? c.accent : c.chip_text, chip_text, code_chip});
 
                 // Right side: percentage, progress bar, mastery pill
                 const auto level = lexora_learning::mastery_of(entry.count);
@@ -1238,6 +1267,120 @@ void failed(HWND parent) {
     MessageBoxW(parent, L"无法保存当前用户的设置。", kAppTitle, MB_OK | MB_ICONERROR);
 }
 
+void sync_update_ui(Ui& ui) {
+    bool busy = false;
+    bool has_update = false;
+    bool launch_ready = false;
+    std::wstring summary;
+    std::wstring exe_path;
+    {
+        std::lock_guard<std::mutex> lock(ui.updater.mu);
+        busy = ui.updater.busy;
+        has_update = ui.updater.has_update;
+        launch_ready = ui.updater.launch_ready;
+        ui.updater.launch_ready = false;
+        summary = ui.updater.summary;
+        exe_path = ui.updater.downloaded_exe;
+    }
+    if (ui.update_row < ui.rows.size()) ui.rows[ui.update_row].sub = summary;
+    if (ui.check_btn < ui.controls.size() && ui.controls[ui.check_btn].hwnd) {
+        ui.controls[ui.check_btn].enabled = !busy;
+        EnableWindow(ui.controls[ui.check_btn].hwnd, !busy ? TRUE : FALSE);
+    }
+    if (ui.install_btn < ui.controls.size() && ui.controls[ui.install_btn].hwnd) {
+        const bool can_install = !busy && has_update;
+        ui.controls[ui.install_btn].enabled = can_install;
+        EnableWindow(ui.controls[ui.install_btn].hwnd, can_install ? TRUE : FALSE);
+    }
+    refresh(ui);
+    if (launch_ready && !exe_path.empty()) {
+        if (!lexora_updater::launch_installer(ui.hwnd, exe_path)) {
+            if (ui.update_row < ui.rows.size()) {
+                ui.rows[ui.update_row].sub = L"SHA-256 校验通过，但无法自动启动安装程序，请手动运行：" + exe_path;
+            }
+            refresh(ui);
+        }
+    }
+}
+
+void start_check_update(Ui& ui) {
+    {
+        std::lock_guard<std::mutex> lock(ui.updater.mu);
+        if (ui.updater.busy) return;
+        ui.updater.busy = true;
+        ui.updater.has_update = false;
+        ui.updater.launch_ready = false;
+        ui.updater.summary = L"正在检查 GitHub Release…";
+    }
+    if (ui.updater.worker.joinable()) ui.updater.worker.join();
+    ui.updater.cancel.store(false);
+    sync_update_ui(ui);
+    HWND hwnd = ui.hwnd;
+    UpdateState* upd = &ui.updater;
+    ui.updater.worker = std::thread([hwnd, upd]() {
+        const auto res = lexora_updater::check_latest(kVersion, upd->cancel);
+        {
+            std::lock_guard<std::mutex> lock(upd->mu);
+            upd->busy = false;
+            upd->has_update = res.ok && res.has_update;
+            if (res.ok) upd->latest = res.latest;
+            upd->summary = res.message;
+        }
+        if (!upd->cancel.load()) PostMessageW(hwnd, kMsgUpdateState, 0, 0);
+    });
+}
+
+void start_install_update(Ui& ui) {
+    lexora_updater::ReleaseInfo rel{};
+    {
+        std::lock_guard<std::mutex> lock(ui.updater.mu);
+        if (ui.updater.busy || !ui.updater.has_update) return;
+        rel = ui.updater.latest;
+        ui.updater.busy = true;
+        ui.updater.launch_ready = false;
+        ui.updater.summary = L"正在下载 " + rel.tag + L" 与 SHA256SUMS.txt…";
+    }
+    if (ui.updater.worker.joinable()) ui.updater.worker.join();
+    ui.updater.cancel.store(false);
+    sync_update_ui(ui);
+    HWND hwnd = ui.hwnd;
+    UpdateState* upd = &ui.updater;
+    ui.updater.worker = std::thread([hwnd, upd, rel]() {
+        ULONGLONG last_post = 0;
+        const auto res = lexora_updater::download_and_verify(
+            rel,
+            [&](uint64_t got, uint64_t total) {
+                const ULONGLONG now = GetTickCount64();
+                if (now - last_post < 120 && (total == 0 || got < total)) return;
+                last_post = now;
+                wchar_t buf[128]{};
+                const double got_mb = static_cast<double>(got) / (1024.0 * 1024.0);
+                if (total > 0) {
+                    const int pct = std::clamp(static_cast<int>((got * 100ULL) / total), 0, 100);
+                    const double tot_mb = static_cast<double>(total) / (1024.0 * 1024.0);
+                    std::swprintf(buf, 128, L"正在下载 %ls… %d%% (%.1f / %.1f MB)",
+                                  rel.tag.c_str(), pct, got_mb, tot_mb);
+                } else {
+                    std::swprintf(buf, 128, L"正在下载 %ls… %.1f MB", rel.tag.c_str(), got_mb);
+                }
+                {
+                    std::lock_guard<std::mutex> lock(upd->mu);
+                    upd->summary = buf;
+                }
+                if (!upd->cancel.load()) PostMessageW(hwnd, kMsgUpdateState, 0, 0);
+            },
+            upd->cancel);
+        {
+            std::lock_guard<std::mutex> lock(upd->mu);
+            upd->busy = false;
+            upd->summary = res.message;
+            upd->downloaded_exe = res.local_path;
+            upd->launch_ready = res.ok;
+        }
+        if (!upd->cancel.load()) PostMessageW(hwnd, kMsgUpdateState, 0, 0);
+    });
+}
+
 void on_click(Ui& ui, size_t index) {
     if (index >= ui.controls.size()) return;
     const Control& ctl = ui.controls[index];
@@ -1261,7 +1404,13 @@ void on_click(Ui& ui, size_t index) {
         }
         case Kind::Push:
         case Kind::Danger:
-            if (ctl.action == Action::RefreshLog) {
+            if (ctl.action == Action::CheckUpdate) {
+                start_check_update(ui);
+                return;
+            } else if (ctl.action == Action::InstallUpdate) {
+                start_install_update(ui);
+                return;
+            } else if (ctl.action == Action::RefreshLog) {
                 ui.learning = lexora_learning::load_summary();
                 ui.status = L"已刷新学习进度与学习日志。";
                 ui.status_page = ui.page;
@@ -1415,8 +1564,13 @@ LRESULT CALLBACK settings_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
             }
             break;
         }
+        case kMsgUpdateState:
+            if (ui) sync_update_ui(*ui);
+            return 0;
         case WM_DESTROY:
             if (ui) {
+                ui->updater.cancel.store(true);
+                if (ui->updater.worker.joinable()) ui->updater.worker.join();
                 ui->preview.destroy();
                 release_fonts(*ui);
             }

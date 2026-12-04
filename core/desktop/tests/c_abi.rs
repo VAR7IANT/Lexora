@@ -128,6 +128,53 @@ fn abi_composes_and_applies_learning_only_after_opt_in_and_insertion() {
     assert_eq!(text(session, 2, 0), usual);
     assert_eq!(lexora_reset(session), 0);
 
+    // Pure English word learning via Enter (e.g., "nodeseek"): learned only when accepted.
+    type_code(session, "badtypo");
+    assert_eq!(key(session, 5, 0).flags & 6, 4);
+    assert_eq!(text(session, 3, 0), "badtypo");
+    assert_eq!(lexora_finish_commit(session, 0), 0);
+    type_code(session, "badty");
+    assert_ne!(text(session, 2, 0), "badtypo");
+    assert_eq!(lexora_reset(session), 0);
+
+    type_code(session, "nodeseek");
+    assert_eq!(key(session, 5, 0).flags & 6, 4);
+    assert_eq!(text(session, 3, 0), "nodeseek");
+    assert_eq!(lexora_finish_commit(session, 1), 0);
+    type_code(session, "nodes");
+    assert_eq!(text(session, 2, 0), "nodeseek");
+    assert_eq!(lexora_reset(session), 0);
+    type_code(session, "nodseek");
+    assert_eq!(text(session, 2, 0), "nodeseek");
+    assert_eq!(lexora_reset(session), 0);
+
+    // Privacy mode disables learned English suggestions too.
+    assert_eq!(lexora_option(session, 2, 1), 0);
+    type_code(session, "nodes");
+    assert_ne!(text(session, 2, 0), "nodeseek");
+    assert_eq!(lexora_option(session, 2, 0), 0);
+    assert_eq!(lexora_clear_learning(session), 0);
+
+    // Explicit hydration via lexora_record_learned.
+    let seed = b"nodeseek";
+    assert_eq!(
+        unsafe {
+            lexora_record_learned(
+                session,
+                seed.as_ptr(),
+                seed.len() as u32,
+                seed.as_ptr(),
+                seed.len() as u32,
+                2,
+            )
+        },
+        0
+    );
+    type_code(session, "nodes");
+    assert_eq!(text(session, 2, 0), "nodeseek");
+    assert_eq!(lexora_clear_learning(session), 0);
+    assert_eq!(lexora_reset(session), 0);
+
     let (code, word) = ("ni hao", "虚构词");
     assert_eq!(
         unsafe {

@@ -74,10 +74,10 @@ jobs:
           (cd "$win" && tr -d '\r' < SHA256SUMS.txt | sha256sum -c -)
           (cd "$mac" && sha256sum -c SHA256SUMS.txt)
           mkdir release
-          cp "$win"/Lexora-0.1.0-alpha.1-windows-x64.exe "$win"/Windows-smoke.txt "$win"/Windows-install.md "$win"/Lexora-Rime-Sources.zip release/
-          cp "$mac"/Lexora-0.1.0-alpha.1-macos-*.zip "$mac"/macOS-install.md release/
+          cp "$win"/Lexora-0.1.0-alpha.2-windows-x64.exe "$win"/Windows-smoke.txt "$win"/Windows-install.md "$win"/Lexora-Rime-Sources.zip release/
+          cp "$mac"/Lexora-0.1.0-alpha.2-macos-*.zip "$mac"/macOS-install.md release/
           cat > release/Build-evidence.md <<EOF
-          # Lexora v0.1.0-alpha.1 test builds
+          # Lexora v0.1.0-alpha.2 test builds
 
           - Source commit $BUILD_COMMIT
           - GitHub Actions $RUN_URL
@@ -90,6 +90,6 @@ jobs:
             sha256sum -- *.exe *.zip *.md *.txt > checksums
             mv checksums SHA256SUMS.txt
           )
-          gh release create v0.1.0-alpha.1 release/* --draft --prerelease \
-            --target "$BUILD_COMMIT" --title "Lexora v0.1.0-alpha.1 · 桌面测试" \
+          gh release create v0.1.0-alpha.2 release/* --draft --prerelease \
+            --target "$BUILD_COMMIT" --title "Lexora v0.1.0-alpha.2 · 桌面测试" \
             --notes-file release/Build-evidence.md
