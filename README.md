@@ -21,6 +21,7 @@ Lexora 是一款**安全与隐私优先**、**完全离线可用**、支持**自
 ```
 core/          Rust 共享核心（拼音、词库、排序、加密、同步、引擎抽象、C ABI）
 clients/       各平台原生前端（Windows TSF / macOS IMK / iOS / Android / Linux Fcitx5）
+agent/         同步代理（唯一允许联网的组件，只传输加密信封）
 server/        Go 自托管同步服务器（SQLite WAL）
 admin/         Web 管理后台（React + TypeScript）
 protocol/      同步协议定义（OpenAPI、数据格式）

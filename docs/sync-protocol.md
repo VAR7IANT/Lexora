@@ -179,6 +179,7 @@
 
 - 轮换：任一有效设备生成 `EK_{e+1}`，封装给所有有效设备与 RWK，上传后开始用新纪元加密。旧纪元密钥保留用于解密历史信封。
 - 撤销：追加 `revoke` 日志条目 → 立即轮换纪元密钥（新密钥不封装给被撤销设备）→ 服务器吊销其令牌。
+- 设备上不保存恢复密钥 RK，因此轮换纪元时只有用户提供 RK（或同时更换恢复密钥）才能把新纪元封装给 RWK；否则恢复身份只能解开轮换前的纪元。客户端在撤销设备时提示输入恢复密钥或生成新的恢复密钥。
 - 被撤销设备在撤销前已获得的数据无法远程删除。若被撤销的是曾显示恢复密钥的设备，应重新生成恢复密钥（新 RK 重新封装所有纪元密钥并写入新的恢复签名公钥）。
 
 ## 11. HTTP API 概要
@@ -195,6 +196,7 @@
 | POST | `/v1/envelopes` | 令牌 | 批量上传信封（服务器检查 `seq` 连续） |
 | GET | `/v1/envelopes?after=<cursor>&limit=` | 令牌 | 增量拉取，`cursor` 为服务器单调游标 |
 | GET | `/v1/snapshots/latest` | 令牌 | 最新快照信封 |
+| GET | `/v1/heads` | 令牌（含恢复令牌） | `{devices: {device_id → 最大 seq}, log_index, epoch}`：§9 回滚检测，以及确定需要取回的纪元密钥 |
 | POST | `/v1/pairing` · `/v1/pairing/join` · `/v1/pairing/{id}/commit` · `/v1/pairing/{id}/reveal` · `/v1/pairing/{id}` · `/v1/pairing/{id}/approve` | 见 §7 | 设备配对（二维码 MAC 方式与带承诺的 SAS 方式） |
 
 配对接口的调用顺序（服务器实现：`server/internal/api/pairing.go`）：
@@ -202,8 +204,10 @@
 - 二维码：A `POST /v1/pairing {mode:"qr"}` → B `POST /v1/pairing/join {pairing_id, device, mac}` → A `GET /v1/pairing/{id}` 取 B 的公钥并验证 MAC → A 追加 `add` 日志、上传封装密钥 → A `POST /v1/pairing/{id}/approve`（服务器确认 B 已在设备日志中）。
 - SAS：A `POST /v1/pairing {mode:"sas"}` 得到 8 位配对码 → B `POST /v1/pairing/join {code}` 得到 `pairing_id` → B `POST /{id}/commit {commit}` → A `POST /{id}/reveal {device, nonce, head}`（需设备令牌）→ B `POST /{id}/reveal {device, nonce}`（服务器核对承诺）→ 双方显示 SAS → A 追加日志后 `POST /{id}/approve`。
 
+客户端同步代理（`agent/`）的一轮同步顺序：取回并验证设备日志（必须延续本地链头）→ `GET /v1/heads` 回滚检测 → 取回缺少的纪元密钥 → 从游标增量拉取并按 §4.1 验证、合并 → 上传服务器尚未保存的本设备信封（本地保留全部已签名信封，服务器回滚后按原样重传）与链头声明。信封被拒绝或留下缺口时，下一轮从当时的游标重新拉取（最多 3 轮），并尝试最新快照。
+
 管理 API 使用独立监听地址/端口和独立管理员认证，只能看到元数据（设备、存储量、最后同步时间），看不到明文。
 
 ## 12. 必须覆盖的测试
 
-见 `core/sync/tests` 与 `server/` 测试：多设备同时编辑同一词条、同时提升词频、一端删除一端修改、长期离线后重连、服务器恢复旧备份、同步中途断网、重复提交、数据损坏、密钥轮换、恶意服务器返回过期数据。
+见 `core/sync/tests`、`server/` 测试与 Rust 代理 ↔ Go 服务器端到端测试 `agent/tests/e2e.rs`（`scripts/e2e-sync.sh`）：多设备同时编辑同一词条、同时提升词频、一端删除一端修改、长期离线后重连、服务器恢复旧备份、同步中途断网、重复提交、数据损坏、密钥轮换、恶意服务器返回过期数据。

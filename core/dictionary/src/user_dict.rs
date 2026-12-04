@@ -20,6 +20,11 @@ pub struct UserDictionary {
     dirty_categories: BTreeSet<CategoryId>,
     dirty_settings: BTreeSet<String>,
     clock_dirty: bool,
+    /// 本地产生、尚未同步出去的修改。远端合并只写盘、不进入这里，
+    /// 否则每台设备都会把收到的改动再广播回去，形成往复。
+    out_entries: BTreeSet<EntryId>,
+    out_categories: BTreeSet<CategoryId>,
+    out_settings: BTreeSet<String>,
 }
 
 impl UserDictionary {
@@ -43,6 +48,9 @@ impl UserDictionary {
             dirty_categories: BTreeSet::new(),
             dirty_settings: BTreeSet::new(),
             clock_dirty: false,
+            out_entries: BTreeSet::new(),
+            out_categories: BTreeSet::new(),
+            out_settings: BTreeSet::new(),
         };
         for e in snap.entries {
             d.index(&e);
@@ -106,6 +114,22 @@ impl UserDictionary {
 
 /// 本地编辑操作。
 impl UserDictionary {
+    /// 本地修改：既要写盘，也要同步给其他设备。
+    fn mark_entry(&mut self, id: EntryId) {
+        self.dirty_entries.insert(id);
+        self.out_entries.insert(id);
+    }
+
+    fn mark_category(&mut self, id: CategoryId) {
+        self.dirty_categories.insert(id);
+        self.out_categories.insert(id);
+    }
+
+    fn mark_setting(&mut self, key: String) {
+        self.dirty_settings.insert(key.clone());
+        self.out_settings.insert(key);
+    }
+
     /// 添加词条。已存在则返回原 ID；已删除则显式恢复。
     pub fn add(
         &mut self,
@@ -122,13 +146,13 @@ impl UserDictionary {
             Some(existing) => {
                 if !existing.is_live() {
                     existing.restore(ts);
-                    self.dirty_entries.insert(id);
+                    self.mark_entry(id);
                 }
             }
             None => {
                 self.index(&fresh);
                 self.entries.insert(id, fresh);
-                self.dirty_entries.insert(id);
+                self.mark_entry(id);
             }
         }
         Ok(id)
@@ -147,7 +171,7 @@ impl UserDictionary {
         let e = self.entries.get_mut(id).expect("已检查存在");
         let changed = f(e, ts);
         if changed {
-            self.dirty_entries.insert(*id);
+            self.mark_entry(*id);
         }
         Ok(changed)
     }
@@ -209,7 +233,7 @@ impl UserDictionary {
         let device = self.device();
         let e = self.entries.get_mut(id).ok_or(DictError::NotFound)?;
         e.record_use(device);
-        self.dirty_entries.insert(*id);
+        self.mark_entry(*id);
         Ok(())
     }
 
@@ -218,7 +242,7 @@ impl UserDictionary {
         let device = self.device();
         let e = self.entries.get_mut(id).ok_or(DictError::NotFound)?;
         e.freq.increment(device, n);
-        self.dirty_entries.insert(*id);
+        self.mark_entry(*id);
         Ok(())
     }
 
@@ -234,7 +258,7 @@ impl UserDictionary {
                 self.categories.insert(id, Category::new(id, name, ts));
             }
         }
-        self.dirty_categories.insert(id);
+        self.mark_category(id);
         id
     }
 
@@ -243,7 +267,7 @@ impl UserDictionary {
         let ts = self.tick(wall_ms);
         let c = self.categories.get_mut(id).ok_or(DictError::NotFound)?;
         c.deleted.set(true, ts);
-        self.dirty_categories.insert(*id);
+        self.mark_category(*id);
         Ok(())
     }
 
@@ -254,7 +278,7 @@ impl UserDictionary {
             .entry(key.to_string())
             .or_insert_with(|| Setting::new(key, value, ts));
         s.value.set(value.to_string(), ts);
-        self.dirty_settings.insert(key.to_string());
+        self.mark_setting(key.to_string());
     }
 }
 
@@ -422,6 +446,48 @@ impl UserDictionary {
             settings,
             last_hlc,
         }
+    }
+
+    /// 是否有本地产生、尚未同步出去的修改（远端合并不计入）。
+    pub fn has_outbound(&self) -> bool {
+        !self.out_entries.is_empty()
+            || !self.out_categories.is_empty()
+            || !self.out_settings.is_empty()
+    }
+
+    /// 取出本地产生的待同步修改（当前完整状态），清空同步标记；不影响写盘标记。
+    /// 同步失败时调用方应把批次交回 [`Self::requeue_outbound`]。
+    ///
+    /// 同步标记只在内存中：进程在修改后、同步前退出，这些修改留在本地，直到下次
+    /// 被再次修改或由快照带出。
+    pub fn take_outbound(&mut self) -> Batch {
+        let entries = std::mem::take(&mut self.out_entries)
+            .iter()
+            .filter_map(|id| self.entries.get(id).cloned())
+            .collect();
+        let categories = std::mem::take(&mut self.out_categories)
+            .iter()
+            .filter_map(|id| self.categories.get(id).cloned())
+            .collect();
+        let settings = std::mem::take(&mut self.out_settings)
+            .iter()
+            .filter_map(|k| self.settings.get(k).cloned())
+            .collect();
+        Batch {
+            entries,
+            categories,
+            settings,
+            last_hlc: None,
+        }
+    }
+
+    /// 同步失败后把批次重新标记为待同步。
+    pub fn requeue_outbound(&mut self, batch: &Batch) {
+        self.out_entries.extend(batch.entries.iter().map(|e| e.id));
+        self.out_categories
+            .extend(batch.categories.iter().map(|c| c.id));
+        self.out_settings
+            .extend(batch.settings.iter().map(|s| s.key.clone()));
     }
 
     /// 写盘失败后把批次重新标记为脏，等待下次重试。

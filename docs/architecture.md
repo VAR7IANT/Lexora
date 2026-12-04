@@ -34,7 +34,7 @@
 | 管理应用 | 否（同步通过代理） | 只读写个人词库 | 词库管理、设置、导入导出。 |
 | 同步服务器 | 是 | 否 | 只见密文和必要的元数据（见威胁模型）。 |
 
-核心库在 CI 中通过依赖审计确认不包含 HTTP/socket 相关 crate（`scripts/check-core-no-network.sh`，Phase 1 加入）。
+核心库在 CI 中通过依赖审计确认不包含 HTTP/socket 相关 crate（`scripts/check-core-no-network.sh`）。同步代理位于 `agent/`（`lexora-sync-agent`），是 workspace 中唯一链接 HTTP/TLS 的 crate：rustls + ring，信任系统证书库，只允许 HTTPS（回环地址测试除外），不跟随重定向。
 
 ## 2. 核心技术栈
 

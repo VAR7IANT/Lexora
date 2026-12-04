@@ -76,6 +76,7 @@ func (s *Server) Handler() http.Handler {
 	m.HandleFunc("POST /v1/envelopes", s.authed(false, s.postEnvelopes))
 	m.HandleFunc("GET /v1/envelopes", s.authed(false, s.listEnvelopes))
 	m.HandleFunc("GET /v1/snapshots/latest", s.authed(false, s.latestSnapshot))
+	m.HandleFunc("GET /v1/heads", s.authed(true, s.heads))
 	m.HandleFunc("POST /v1/pairing", s.authed(false, s.createPairing))
 	m.HandleFunc("POST /v1/pairing/join", s.limited(s.join, s.joinPairing))
 	m.HandleFunc("GET /v1/pairing/{id}", s.limited(s.auth, s.getPairing))

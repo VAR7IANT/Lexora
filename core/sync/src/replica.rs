@@ -82,6 +82,21 @@ impl Replica {
         self.epochs.keys().next_back().copied()
     }
 
+    /// 是否已持有某纪元的密钥。
+    pub fn has_epoch_key(&self, epoch: u32) -> bool {
+        self.epochs.contains_key(&epoch)
+    }
+
+    /// 已持有的全部纪元密钥（配对时封装给新设备，或重新封装给恢复身份）。
+    pub fn epoch_keys(&self) -> impl Iterator<Item = &EpochKey> {
+        self.epochs.values()
+    }
+
+    /// 本设备身份（认证挑战与设备日志签名）。私钥不离开本进程。
+    pub fn identity(&self) -> &DeviceIdentity {
+        &self.me
+    }
+
     /// 接受新的设备日志：必须延续已知链头；新撤销的设备被冻结在当前已见序号。
     pub fn update_log(&mut self, log: DeviceLog) -> Result<(), SyncError> {
         if log.account() != self.log.account() {

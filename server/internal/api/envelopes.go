@@ -179,3 +179,18 @@ func (s *Server) latestSnapshot(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, storedJSON{Cursor: row.Cursor, Data: row.Blob})
 }
+
+// heads 返回账户的公开同步元数据（§9）：各设备最大序号、设备日志最大序号、最大纪元。
+// 客户端用它检测服务器回滚：任一值低于本地已验证的记录即视为回滚。
+// 恢复令牌也可读取（只含元数据），以便恢复流程确定需要解封哪些纪元。
+func (s *Server) heads(w http.ResponseWriter, r *http.Request) {
+	se := sess(r)
+	h, err := s.st.Heads(r.Context(), se.Account[:])
+	if err != nil {
+		s.storeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"devices": h.Devices, "log_index": h.LogIndex, "epoch": h.Epoch,
+	})
+}

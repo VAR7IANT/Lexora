@@ -129,6 +129,43 @@ fn take_batch_and_requeue() {
 }
 
 #[test]
+fn outbound_tracks_local_edits_only_not_remote_merges() {
+    let mut a = UserDictionary::new(dev(1));
+    let mut b = UserDictionary::new(dev(2));
+    let id = a
+        .add(EntryKind::Word, "ce shi", "测试", EntrySource::User, 1)
+        .unwrap();
+    a.set_setting("theme", &serde_json::json!("dark"), 2);
+    let cat = a.upsert_category(CategoryId::from_bytes([3; 16]), "分类", 3);
+    assert!(a.has_outbound());
+    let out = a.take_outbound();
+    assert_eq!(
+        (out.entries.len(), out.categories.len(), out.settings.len()),
+        (1, 1, 1)
+    );
+    assert!(out.last_hlc.is_none());
+    assert!(!a.has_outbound());
+    assert!(a.has_pending(), "同步标记与写盘标记相互独立");
+
+    // 远端合并要写盘，但不能再次进入同步队列（否则设备间往复广播）。
+    for e in &out.entries {
+        b.merge_entry(e, 10).unwrap();
+    }
+    b.merge_category(a.categories().find(|c| c.id == cat).unwrap(), 10)
+        .unwrap();
+    b.merge_setting(a.setting("theme").unwrap(), 10).unwrap();
+    assert!(b.has_pending());
+    assert!(!b.has_outbound());
+
+    // 本地使用与编辑重新进入同步队列；失败后可交回。
+    b.record_use(&id).unwrap();
+    let out = b.take_outbound();
+    assert_eq!(out.entries.len(), 1);
+    b.requeue_outbound(&out);
+    assert_eq!(b.take_outbound().entries.len(), 1);
+}
+
+#[test]
 fn search_prefix_and_duplicates() {
     let mut d = UserDictionary::new(dev(1));
     d.add(EntryKind::Word, "zhong guo", "中国", EntrySource::User, 1)
