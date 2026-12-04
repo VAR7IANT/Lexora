@@ -5,6 +5,13 @@
 ## [未发布]
 
 ### 新增
+
+- 桌面 Alpha 连续组字会话和 C ABI v1。提供分段选词、个人词候选重排、默认关闭的会话学习、隐私模式与清除统计。
+- Windows x64 TSF、候选窗、设置程序及离线安装卸载。提供 macOS InputMethodKit 适配器和打包脚本。
+- Lexora 应用图标：Windows 安装包、设置程序和 TSF 语言配置文件使用多尺寸 ICO；macOS 应用使用 ICNS，输入法菜单使用单色模板图标。源 SVG 在 `assets/brand/`。
+- Windows 任务栏输入指示器显示 Lexora 单色图标，按任务栏深浅色自动切换黑白两版。
+- Windows 候选窗改版：选中拼音下划线、首选高亮、隐私盾牌与翻页标记、英文候选“EN / 纠错”标签、Enter 原样上屏提示行，可调字号。设置程序改为左侧分页并带实时预览。密码/PIN 输入框和 Ctrl+空格切换时在光标旁短暂提示（切换提示默认关闭）。
+- OpenCC 繁转简资源和 54 条 Alpha 输入质量样例与常见错拼纠正规则。
 - Phase 0：可行性分析、架构与平台矩阵、威胁模型、个人词库数据模型、端到端加密同步协议草案、路线图、ADR-0001 至 ADR-0006。
 - Monorepo 目录结构与基础 CI。
 - 模块 1：Rust workspace；`lexora-dictionary`（词条与 CRDT 合并规则、HLC、存储接口）与 `lexora-engine`（引擎抽象、输入上下文与隐私策略）。

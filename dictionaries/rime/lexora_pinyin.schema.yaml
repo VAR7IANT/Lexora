@@ -1,0 +1,40 @@
+schema:
+  schema_id: lexora_pinyin
+  name: Lexora 全拼
+  version: "1"
+
+switches:
+  - name: simplification
+    reset: 1
+
+engine:
+  processors:
+    - speller
+    - express_editor
+  segmentors:
+    - abc_segmentor
+    - fallback_segmentor
+  translators:
+    - script_translator
+  filters:
+    - simplifier
+    - uniquifier
+
+speller:
+  alphabet: abcdefghijklmnopqrstuvwxyz
+  delimiter: "'"
+  algebra:
+    - "abbrev/^([a-z]).+$/$1/"
+    - "derive/^hao$/haoo/"
+    - "derive/^([djlqtx])ian$/$1ain/"
+    - "derive/ing$/ign/"
+    - "derive/^xie$/ixe/"
+    - "derive/^([gkh])ua$/u$1a/"
+    - "derive/^sh([aeiou])$/hs$1/"
+
+translator:
+  dictionary: lexora_pinyin
+  enable_user_dict: false
+
+simplifier:
+  opencc_config: t2s.json

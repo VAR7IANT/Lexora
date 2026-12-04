@@ -1,0 +1,95 @@
+name: Lexora Alpha desktop
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+    paths: ['core/desktop/**', 'core/rime/**', 'clients/windows/**', 'clients/macos/**', 'dictionaries/rime/**', 'Cargo.*', '.github/workflows/alpha-desktop.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows x64 安装及离线组字
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - shell: pwsh
+        run: ./clients/windows/build.ps1 -BuildRoot "$env:RUNNER_TEMP\lexora-alpha" -Smoke
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: lexora-alpha-windows-x64
+          path: ${{ runner.temp }}/lexora-alpha/release/
+          if-no-files-found: error
+
+  macos:
+    name: macOS InputMethodKit 构建
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - run: bash clients/macos/build.sh "$RUNNER_TEMP/lexora-alpha"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: lexora-alpha-macos
+          path: ${{ runner.temp }}/lexora-alpha/release/
+          if-no-files-found: error
+
+  release-test-draft:
+    name: 上传 Alpha 测试 Release 草稿
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.action == 'labeled' &&
+      github.event.label.name == 'alpha-test-release' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'codex/alpha-desktop' &&
+      github.actor == github.repository_owner
+    needs: [windows, macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          path: artifacts
+      - name: 验证并上传已构建的测试产物
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BUILD_COMMIT: ${{ github.event.pull_request.head.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          win=artifacts/lexora-alpha-windows-x64
+          mac=artifacts/lexora-alpha-macos
+          (cd "$win" && tr -d '\r' < SHA256SUMS.txt | sha256sum -c -)
+          (cd "$mac" && sha256sum -c SHA256SUMS.txt)
+          mkdir release
+          cp "$win"/Lexora-0.1.0-alpha.1-windows-x64.exe "$win"/Windows-smoke.txt "$win"/Windows-install.md "$win"/Lexora-Rime-Sources.zip release/
+          cp "$mac"/Lexora-0.1.0-alpha.1-macos-*.zip "$mac"/macOS-install.md release/
+          cat > release/Build-evidence.md <<EOF
+          # Lexora v0.1.0-alpha.1 test builds
+
+          - Source commit $BUILD_COMMIT
+          - GitHub Actions $RUN_URL
+          - Windows x64 passed automated installation, TSF registration, COM activation, offline ABI candidate selection and uninstall.
+          - macOS passed InputMethodKit app compilation, packaging and ad-hoc signature verification.
+          - Windows and macOS interactive host input, offline operation in user apps, candidate windows, and production signing remain pending.
+          EOF
+          (
+            cd release
+            sha256sum -- *.exe *.zip *.md *.txt > checksums
+            mv checksums SHA256SUMS.txt
+          )
+          gh release create v0.1.0-alpha.1 release/* --draft --prerelease \
+            --target "$BUILD_COMMIT" --title "Lexora v0.1.0-alpha.1 · 桌面测试" \
+            --notes-file release/Build-evidence.md

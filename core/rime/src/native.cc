@@ -24,6 +24,12 @@ struct Commit {
     Commit() { RIME_STRUCT_INIT(RimeCommit, value); }
     ~Commit() { api->free_commit(&value); }
 };
+
+struct Context {
+    RimeContext value{};
+    Context() { RIME_STRUCT_INIT(RimeContext, value); }
+    ~Context() { api->free_context(&value); }
+};
 }  // namespace
 
 extern "C" const char* lexora_rime_start(const char* bundle, const char* disabled_dir) noexcept {
@@ -109,10 +115,25 @@ extern "C" void lexora_rime_close_session(RimeSessionId session) noexcept {
     }
 }
 
-extern "C" int lexora_rime_input(RimeSessionId session, const char* input) noexcept {
+extern "C" int lexora_rime_input(RimeSessionId session, const char* input, int reset) noexcept {
     try {
-        api->clear_composition(session);
+        if (reset) {
+            api->clear_composition(session);
+        }
         return api->set_input(session, input);
+    } catch (...) {
+        return 0;
+    }
+}
+
+extern "C" int lexora_rime_preedit(RimeSessionId session, TextVisitor visit, void* output) noexcept {
+    try {
+        Context context;
+        if (!api->get_context(session, &context.value)) {
+            return 0;
+        }
+        const auto* text = context.value.composition.preedit;
+        return !text || visit(output, text);
     } catch (...) {
         return 0;
     }

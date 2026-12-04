@@ -1,6 +1,6 @@
 # 开发进度与已知问题
 
-最后更新：2026-12-02
+最后更新：2026-12-03
 
 图例：✅ 已完成并有自动化测试 · 🟡 部分完成 · ⬜ 未开始 · ❓ 已编写但**未验证**（缺少真实设备、证书或运行环境）
 
@@ -34,11 +34,18 @@ Linux x86_64 上复现了 `919efb0` 的 30 项测试和 `3bf264c` 的 56 项测�
 | 5 | 本地词库加密与密钥管理 | 🟡 | [PR #4](https://github.com/VAR7IANT/Lexora/pull/4) 实现记录加密（XChaCha20-Poly1305）、HKDF 派生、Argon2id 口令密钥存储和数据库密钥轮换，并已对齐 SQLite 加固。系统密钥库与实机验收待完成 |
 | 6 | 多端词库同步协议 | ✅ | `lexora-sync`：设备身份（Ed25519 / X25519，dalek 3）、信封格式（签名 + XChaCha20-Poly1305 + 256 字节填充）、纪元密钥封装（设备 / 恢复）、设备日志（哈希链、签发者验证、回滚与分叉检测）、恢复密钥（Crockford Base32）、配对（二维码 HMAC、带承诺的 SAS）、客户端状态机（乱序缓存、幂等、分叉 / 回滚 / 冻结检测、撤销冻结、纪元轮换）。ID 与公钥的 JSON 为小写十六进制，与 Go 服务器一致。载荷只含词库与允许同步的设置。尚未接入 HTTP 传输与端到端联调
 | 7 | Go 自托管同步服务器 | ✅ | `server/`：纯 Go SQLite（WAL、secure_delete）；设备日志与信封签名验证、`seq`/`prev_hash` 连续性、409 冲突；挑战-签名认证与令牌哈希存储；恢复身份受限令牌；二维码与 SAS 配对顺序强制与承诺核对；按 IP 限速；独立管理接口与邀请码命令。尚未与 Rust 客户端做端到端联调 |
-| 8 | Windows / macOS / Linux / Android / iOS 客户端适配 | 🟡 | `lexora-keystore` 把密钥存储接到系统密钥库（macOS Keychain、iOS 数据保护钥匙串、Windows 凭据管理器、Linux Secret Service），跨进程原子初始化；CI 在 macOS / Windows 运行器上做真实往返测试，Linux 只跑模拟存储。Android Keystore 由客户端经 FFI 提供。输入法前端（TSF、IMK、Fcitx5、IME、键盘扩展）需要真实设备，尚未开始 |
+| 8 | Windows / macOS / Linux / Android / iOS 客户端适配 | 🟡 | `lexora-keystore` 已接入系统密钥库（macOS Keychain、iOS 数据保护钥匙串、Windows 凭据管理器、Linux Secret Service，跨进程原子初始化；Android Keystore 由客户端经 FFI 提供）。[PR #9](https://github.com/VAR7IANT/Lexora/pull/9) 提供 Windows TSF、macOS IMK 与桌面 Alpha 打包流程；Windows 和 macOS 独立验收，其余平台待接入 |
 
 详细阶段规划见 [ROADMAP.md](../ROADMAP.md)。
 
 本轮在 Debian 13 上通过 61 项 Rust 单元与集成测试（包含原生 librime）。合成数据和本地 Luna Pinyin 数据的查询指标见 [基准记录](benchmark.md)。加密集成后共 81 项 Rust 测试通过。Windows、macOS 和移动端输入法尚未实机验收。
+
+## v0.1.0-alpha.1
+
+- `core/desktop` 提供连续组字、分段选词、候选翻页、会话词频重排与 C ABI v1。Linux 原生 ABI 测试涵盖隐私切换、允许学习、安全输入范围、成功上屏后学习和清除统计。
+- 用户学习仅在当前会话内存生效，默认关闭。系统密钥库、持久词库与桌面同步尚待接入。桌面构建不依赖 Go 服务或同步网络。
+- 以 54 条自编样例进行第二轮组字测量。全拼、简拼、长句、错拼、专业词和中英文混输分组结果见 [基准记录](benchmark.md)。
+- Windows 安装、TSF 注册、离线选词、卸载及设置均有对应构建与冒烟步骤。真实 Notepad/Edge、Windows 10/11、密码框及混合 DPI 验收见 [测试清单](../clients/windows/README.md)。macOS InputMethodKit 测试包采用 ad-hoc 签名，实际系统输入源验收见 [macOS 安装说明](../clients/macos/README.md)。
 
 ## 需要项目所有者或真实环境才能完成的事项
 
