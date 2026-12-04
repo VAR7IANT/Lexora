@@ -2,6 +2,10 @@
 
 每个阶段只有在**全部验收标准实测通过**后才算完成。无法在当前环境验证的项目会在 [docs/development-status.md](docs/development-status.md) 中标记为“未验证”，不会被标记为完成。
 
+## 2026-12-05 主线批次状态
+
+[PR #20](https://github.com/VAR7IANT/Lexora/pull/20) 修复 Alpha.2 学习隐私与加密写盘；[PR #21](https://github.com/VAR7IANT/Lexora/pull/21) 建立可测试的可选算法契约/无模型回退和模型清单结构校验。两者独立，仍待审查，尚未合入 main。Neon 接口确认、真实模型验签/装载、完整个人词库管理、同步代理集成和实机性能验收均未完成。最终验证与下一阶段见 [主线交接](docs/mainline-handoff-2026-12-05.md)。
+
 ## Phase 0：仓库接管与验收
 
 | 交付物 | 验收标准 |
