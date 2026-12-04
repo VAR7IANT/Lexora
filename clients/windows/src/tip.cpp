@@ -53,6 +53,10 @@ bool is_english_punctuation_key(WPARAM key) {
     }
 }
 
+bool is_paging_key(const Key& key) {
+    return key.kind == LEXORA_PREVIOUS || key.kind == LEXORA_NEXT;
+}
+
 Key map_key(WPARAM key) {
     const auto down = [](int vk) { return GetKeyState(vk) < 0; };
     if (down(VK_MENU) || down(VK_LWIN) || down(VK_RWIN)) return {};
@@ -68,8 +72,12 @@ Key map_key(WPARAM key) {
         case VK_ESCAPE: return {LEXORA_ESCAPE, 0};
         case VK_SPACE: return {LEXORA_SPACE, 0};
         case VK_RETURN: return {LEXORA_ENTER, 0};
-        case VK_PRIOR: return {LEXORA_PREVIOUS, 0};
-        case VK_NEXT: return {LEXORA_NEXT, 0};
+        case VK_PRIOR:
+        case VK_UP:
+        case VK_LEFT: return {LEXORA_PREVIOUS, 0};
+        case VK_NEXT:
+        case VK_DOWN:
+        case VK_RIGHT: return {LEXORA_NEXT, 0};
         default: return {};
     }
 }
@@ -307,7 +315,8 @@ public:
         }
         const auto key = map_key(vk);
         if (key.kind) {
-            *eaten = api_.lexora_would_handle(session_, key.kind, key.value) > 0;
+            *eaten = api_.lexora_would_handle(session_, key.kind, key.value) > 0 ||
+                     (composition_ != nullptr && is_paging_key(key));
         } else if (composition_ && !is_modifier_key(vk)) {
             // Let OnKeyDown clear the active composition before the host receives the key.
             *eaten = TRUE;
@@ -544,6 +553,11 @@ private:
             return S_OK;
         }
         if (!(state.flags & LEXORA_HANDLED)) {
+            if (composition_ && is_paging_key(key)) {
+                // Already on the first or last page: keep the composition open cleanly.
+                *eaten = TRUE;
+                return S_OK;
+            }
             if (composition_) {
                 api_.lexora_reset(session_);
                 clear_here(ec);
@@ -650,16 +664,45 @@ private:
         ComPtr<ITfRange> range;
         if (FAILED(context->GetActiveView(&view)) || FAILED(composition_->GetRange(&range)))
             return has_caret_ ? (caret = last_caret_, true) : false;
-        BOOL clipped = FALSE;
+
+        // Anchor to the start of the active composition on a single line so the popup
+        // stays horizontally steady while typing; fall back to the end if it wraps to
+        // a new line.
+        BOOL start_clipped = FALSE;
+        RECT start_rc{};
+        ComPtr<ITfRange> start_range;
+        const bool have_start = SUCCEEDED(range->Clone(&start_range)) &&
+                                SUCCEEDED(start_range->Collapse(ec, TF_ANCHOR_START)) &&
+                                SUCCEEDED(view->GetTextExt(ec, start_range.Get(), &start_rc, &start_clipped)) &&
+                                !start_clipped;
+
+        BOOL end_clipped = FALSE;
+        RECT end_rc{};
         ComPtr<ITfRange> end_range;
-        if (SUCCEEDED(range->Clone(&end_range)) &&
-            SUCCEEDED(end_range->Collapse(ec, TF_ANCHOR_END)) &&
-            SUCCEEDED(view->GetTextExt(ec, end_range.Get(), &caret, &clipped)) && !clipped) {
+        const bool have_end = SUCCEEDED(range->Clone(&end_range)) &&
+                              SUCCEEDED(end_range->Collapse(ec, TF_ANCHOR_END)) &&
+                              SUCCEEDED(view->GetTextExt(ec, end_range.Get(), &end_rc, &end_clipped)) &&
+                              !end_clipped;
+
+        if (have_start && have_end) {
+            caret = (end_rc.top >= start_rc.bottom) ? end_rc : start_rc;
             last_caret_ = caret;
             has_caret_ = true;
             return true;
         }
-        clipped = FALSE;
+        if (have_start) {
+            caret = start_rc;
+            last_caret_ = caret;
+            has_caret_ = true;
+            return true;
+        }
+        if (have_end) {
+            caret = end_rc;
+            last_caret_ = caret;
+            has_caret_ = true;
+            return true;
+        }
+        BOOL clipped = FALSE;
         if (SUCCEEDED(view->GetTextExt(ec, range.Get(), &caret, &clipped)) && !clipped) {
             last_caret_ = caret;
             has_caret_ = true;

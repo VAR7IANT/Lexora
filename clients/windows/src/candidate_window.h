@@ -164,13 +164,21 @@ inline bool apply_dwm_frame(HWND hwnd, const Palette& pal) {
     return SUCCEEDED(hr);
 }
 
-// Anti-aliased filled rounded rectangle blended onto a 32-bit top-down BGRA DIB.
+// Anti-aliased filled rounded rectangle blended onto a 32-bit top-down BGRA DIB,
+// optionally clipped to `clip`.
 inline void fill_rounded_rect_aa(uint32_t* pixels, int bmp_w, int bmp_h,
-                                 const RECT& rc, float radius, COLORREF color) {
-    const int x0 = std::max(0, static_cast<int>(rc.left));
-    const int y0 = std::max(0, static_cast<int>(rc.top));
-    const int x1 = std::min(bmp_w, static_cast<int>(rc.right));
-    const int y1 = std::min(bmp_h, static_cast<int>(rc.bottom));
+                                 const RECT& rc, float radius, COLORREF color,
+                                 const RECT* clip = nullptr) {
+    int x0 = std::max(0, static_cast<int>(rc.left));
+    int y0 = std::max(0, static_cast<int>(rc.top));
+    int x1 = std::min(bmp_w, static_cast<int>(rc.right));
+    int y1 = std::min(bmp_h, static_cast<int>(rc.bottom));
+    if (clip) {
+        x0 = std::max(x0, static_cast<int>(clip->left));
+        y0 = std::max(y0, static_cast<int>(clip->top));
+        x1 = std::min(x1, static_cast<int>(clip->right));
+        y1 = std::min(y1, static_cast<int>(clip->bottom));
+    }
     if (x0 >= x1 || y0 >= y1) return;
 
     const float rw = static_cast<float>(rc.right - rc.left) * 0.5f;
@@ -281,16 +289,23 @@ public:
     ~CandidateWindow() { destroy(); }
 
     void destroy() noexcept {
+        stop_anim();
+        release_surface();
         if (hwnd_) {
             DestroyWindow(hwnd_);
             hwnd_ = nullptr;
         }
+        visible_ = false;
+        has_last_caret_ = false;
         release_fonts();
     }
 
     bool has_content() const noexcept { return !model_.candidates.empty(); }
 
     void hide() noexcept {
+        stop_anim();
+        visible_ = false;
+        has_last_caret_ = false;
         model_ = {};
         if (hwnd_) ShowWindow(hwnd_, SW_HIDE);
     }
@@ -302,12 +317,14 @@ public:
         }
         if (!ensure_window()) return false;
         model_ = model;
-        return layout_and_show(caret, mon);
+        return layout_and_show(caret, mon, false);
     }
 
     bool reposition(const RECT& caret, HMONITOR mon) {
-        if (!hwnd_ || model_.candidates.empty()) return false;
-        return layout_and_show(caret, mon);
+        if (!hwnd_ || !visible_ || model_.candidates.empty()) return false;
+        if (!mon) mon = MonitorFromRect(&caret, MONITOR_DEFAULTTONEAREST);
+        if (has_last_caret_ && EqualRect(&last_caret_, &caret) && last_mon_ == mon) return true;
+        return layout_and_show(caret, mon, true);
     }
 
     // Draws the window into another DC with the real renderer (used by the
@@ -320,7 +337,7 @@ public:
         ensure_fonts(dpi_, model_.font_percent);
         palette_ = resolve_palette(model_.theme);
         layout_ = compute_layout(target, dpi_);
-        paint_to(target, x, y, layout_.width, layout_.height, true, backdrop);
+        paint_preview_to(target, x, y, layout_.width, layout_.height, backdrop);
         return {layout_.width, layout_.height};
     }
 
@@ -335,7 +352,11 @@ public:
     }
 
 private:
-    static constexpr wchar_t kClassName[] = L"LexoraCandidateWindowV2";
+    static constexpr wchar_t kClassName[] = L"LexoraCandidateWindowV3";
+    static constexpr UINT_PTR kAnimTimer = 1;
+    static constexpr UINT kAnimTickMs = 16;
+    static constexpr float kAppearMs = 90.0f;
+    static constexpr float kStartOpacity = 56.0f;
 
     struct Fonts {
         UINT dpi = 0;
@@ -426,15 +447,108 @@ private:
         if (hwnd_) return true;
         WNDCLASSEXW wc{};
         wc.cbSize = sizeof(wc);
-        wc.style = CS_HREDRAW | CS_VREDRAW | CS_DROPSHADOW;
+        wc.style = 0;
         wc.lpfnWndProc = wnd_proc;
         wc.hInstance = g_module;
         wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
         wc.lpszClassName = kClassName;
         RegisterClassExW(&wc);
-        hwnd_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, kClassName, L"",
+        hwnd_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST, kClassName, L"",
                                 WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, g_module, this);
         return hwnd_ != nullptr;
+    }
+
+    void release_surface() noexcept {
+        if (mem_dc_) {
+            SelectObject(mem_dc_, old_bmp_);
+            DeleteDC(mem_dc_);
+            mem_dc_ = nullptr;
+            old_bmp_ = nullptr;
+        }
+        if (dib_) {
+            DeleteObject(dib_);
+            dib_ = nullptr;
+        }
+        bits_ = nullptr;
+        surf_w_ = 0;
+        surf_h_ = 0;
+    }
+
+    bool ensure_surface(HDC ref_dc, int w, int h) {
+        if (w <= 0 || h <= 0) return false;
+        if (dib_ && mem_dc_ && bits_ && surf_w_ == w && surf_h_ == h) return true;
+        release_surface();
+        BITMAPINFO bmi{};
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = w;
+        bmi.bmiHeader.biHeight = -h;  // top-down
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        void* bits = nullptr;
+        dib_ = CreateDIBSection(ref_dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+        if (!dib_ || !bits) {
+            release_surface();
+            return false;
+        }
+        mem_dc_ = CreateCompatibleDC(ref_dc);
+        if (!mem_dc_) {
+            release_surface();
+            return false;
+        }
+        old_bmp_ = SelectObject(mem_dc_, dib_);
+        bits_ = static_cast<uint32_t*>(bits);
+        surf_w_ = w;
+        surf_h_ = h;
+        opaque_mask_.resize(static_cast<size_t>(w) * static_cast<size_t>(h));
+        return true;
+    }
+
+    void start_anim() noexcept {
+        if (hwnd_ && !anim_running_) {
+            SetTimer(hwnd_, kAnimTimer, kAnimTickMs, nullptr);
+            anim_running_ = true;
+        }
+    }
+
+    void stop_anim() noexcept {
+        if (hwnd_ && anim_running_) {
+            KillTimer(hwnd_, kAnimTimer);
+        }
+        anim_running_ = false;
+    }
+
+    static RECT offset_rect(const RECT& rc, int dx, int dy) {
+        return RECT{rc.left + dx, rc.top + dy, rc.right + dx, rc.bottom + dy};
+    }
+
+    static float approach(float cur, float target, float dt_ms, float tau_ms) {
+        const float diff = target - cur;
+        if (std::fabs(diff) <= 0.5f) return target;
+        const float factor = 1.0f - std::exp(-dt_ms / tau_ms);
+        const float next = cur + diff * factor;
+        return std::fabs(target - next) <= 0.5f ? target : next;
+    }
+
+    bool anim_settled() const noexcept {
+        return opacity_ >= 254.5f && cur_x_ == target_x_ && cur_y_ == target_y_ &&
+               cur_w_ == target_w_ && cur_h_ == target_h_;
+    }
+
+    void advance_anim(ULONGLONG now) {
+        const float dt = std::clamp(static_cast<float>(now - last_tick_ms_), 1.0f, 50.0f);
+        last_tick_ms_ = now;
+        if (opacity_ < 255.0f) {
+            const float elapsed = static_cast<float>(now - appear_start_ms_);
+            const float u = std::clamp(elapsed / kAppearMs, 0.0f, 1.0f);
+            const float eased = 1.0f - (1.0f - u) * (1.0f - u) * (1.0f - u);
+            opacity_ = kStartOpacity + (255.0f - kStartOpacity) * eased;
+            if (u >= 1.0f) opacity_ = 255.0f;
+        }
+        cur_x_ = approach(cur_x_, target_x_, dt, 28.0f);
+        cur_y_ = approach(cur_y_, target_y_, dt, 28.0f);
+        cur_w_ = approach(cur_w_, target_w_, dt, target_w_ >= cur_w_ ? 22.0f : 38.0f);
+        cur_h_ = approach(cur_h_, target_h_, dt, target_h_ >= cur_h_ ? 22.0f : 38.0f);
     }
 
     // Tag for an English candidate: "纠错" when it is a spelling correction of
@@ -655,21 +769,27 @@ private:
         return out;
     }
 
-    bool layout_and_show(const RECT& caret, HMONITOR mon) {
+    bool layout_and_show(const RECT& caret, HMONITOR mon, bool reposition_only) {
         MONITORINFO info{};
         info.cbSize = sizeof(info);
         if (!mon) mon = MonitorFromRect(&caret, MONITOR_DEFAULTTONEAREST);
         if (!GetMonitorInfoW(mon, &info)) return false;
 
-        HDC dc = GetDC(hwnd_);
-        if (!dc) return false;
-        dpi_ = query_monitor_dpi(mon, dc);
-        ensure_fonts(dpi_, model_.font_percent);
-        palette_ = resolve_palette(model_.theme);
-        layout_ = compute_layout(dc, dpi_);
-        ReleaseDC(hwnd_, dc);
+        HDC screen = GetDC(nullptr);
+        if (!screen) return false;
+        const UINT new_dpi = query_monitor_dpi(mon, screen);
+        const bool need_layout = !reposition_only || new_dpi != dpi_ || layout_.width <= 0;
+        dpi_ = new_dpi;
+        if (need_layout) {
+            ensure_fonts(dpi_, model_.font_percent);
+            palette_ = resolve_palette(model_.theme);
+            layout_ = compute_layout(screen, dpi_);
+        }
+        ReleaseDC(nullptr, screen);
 
-        dwm_rounded_ = apply_dwm_frame(hwnd_, palette_);
+        last_caret_ = caret;
+        last_mon_ = mon;
+        has_last_caret_ = true;
 
         const auto& area = info.rcWork;
         const LONG w = std::min<LONG>(layout_.width, area.right - area.left);
@@ -678,18 +798,254 @@ private:
         const LONG x = std::clamp(caret.left, area.left, std::max(area.left, area.right - w));
         const LONG below = caret.bottom + gap;
         const LONG above = caret.top - gap - h;
-        const LONG y = std::clamp(below + h <= area.bottom ? below : above, area.top,
+        const bool place_above = below + h > area.bottom;
+        const LONG y = std::clamp(place_above ? above : below, area.top,
                                   std::max(area.top, area.bottom - h));
 
-        SetWindowPos(hwnd_, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        InvalidateRect(hwnd_, nullptr, FALSE);
-        UpdateWindow(hwnd_);
+        target_x_ = static_cast<float>(x);
+        target_y_ = static_cast<float>(y);
+        target_w_ = static_cast<float>(w);
+        target_h_ = static_cast<float>(h);
+
+        const ULONGLONG now = GetTickCount64();
+        if (!visible_) {
+            const float slide = static_cast<float>(scale_px(4, dpi_));
+            cur_x_ = target_x_;
+            cur_y_ = target_y_ + (place_above ? -slide : slide);
+            cur_w_ = target_w_;
+            cur_h_ = target_h_;
+            opacity_ = kStartOpacity;
+            appear_start_ms_ = now;
+            last_tick_ms_ = now;
+            render_layered();
+            SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            visible_ = true;
+            start_anim();
+        } else {
+            const float jump = std::fabs(target_x_ - cur_x_) + std::fabs(target_y_ - cur_y_);
+            if (jump > static_cast<float>(scale_px(240, dpi_))) {
+                cur_x_ = target_x_;
+                cur_y_ = target_y_;
+            }
+            if (reposition_only && anim_settled()) return true;
+            advance_anim(now);
+            render_layered();
+            if (anim_settled()) {
+                stop_anim();
+            } else {
+                start_anim();
+            }
+        }
         return true;
     }
 
-    void paint_to(HDC target, int ox, int oy, int w, int h, bool rounded, COLORREF backdrop) {
-        if (w <= 0 || h <= 0) return;
+    // Draws the card interior (shapes + ClearType text) at offset (ox, oy) onto `pixels` / `mem`
+    // for animated card dimensions (card_w, card_h), clipped safely inside `clip`.
+    void draw_card_contents(HDC mem, uint32_t* pixels, int bmp_w, int bmp_h,
+                            int ox, int oy, int card_w, int card_h, const RECT& clip) {
+        const int dw = card_w - layout_.width;
+        int header_dx = dw;
+        if (dw < 0 && (layout_.show_badge || layout_.show_page)) {
+            const int cluster_left = static_cast<int>(layout_.show_badge ? layout_.badge_rect.left : layout_.prev_rect.left);
+            const int min_left = static_cast<int>(layout_.caret_rect.right) + scale_px(10, dpi_);
+            header_dx = std::max(dw, min_left - cluster_left);
+        }
+        const float small_r = static_cast<float>(scale_px(4, dpi_));
 
+        if (layout_.show_badge) {
+            fill_rounded_rect_aa(pixels, bmp_w, bmp_h, offset_rect(layout_.badge_rect, ox + header_dx, oy),
+                                 small_r, palette_.private_bg, &clip);
+        }
+        if (!layout_.items.empty()) {
+            RECT pill = offset_rect(layout_.items[0].pill, ox, oy);
+            if (model_.vertical) pill.right += dw;
+            fill_rounded_rect_aa(pixels, bmp_w, bmp_h, pill, static_cast<float>(scale_px(6, dpi_)),
+                                 palette_.active_bg, &clip);
+        }
+        for (const auto& item : layout_.items) {
+            if (!item.tag.empty()) {
+                const int tag_dx = model_.vertical ? ox + dw : ox;
+                fill_rounded_rect_aa(pixels, bmp_w, bmp_h, offset_rect(item.tag_rect, tag_dx, oy),
+                                     small_r, item.fix ? palette_.fix_bg : palette_.tag_bg, &clip);
+            }
+        }
+        if (!layout_.segments.empty()) {
+            const int thick = std::max(1, MulDiv(3, static_cast<int>(dpi_), 192));
+            const RECT line{layout_.segment_rect.left + ox, layout_.segment_rect.bottom + oy,
+                            layout_.segment_rect.right + ox, layout_.segment_rect.bottom + oy + thick};
+            fill_rounded_rect_aa(pixels, bmp_w, bmp_h, line, 0.0f, palette_.accent, &clip);
+        }
+        fill_rounded_rect_aa(pixels, bmp_w, bmp_h, offset_rect(layout_.caret_rect, ox, oy),
+                             0.0f, palette_.accent, &clip);
+        if (layout_.show_hint) {
+            RECT hline = offset_rect(layout_.hint_line, ox, oy);
+            hline.right += dw;
+            fill_rounded_rect_aa(pixels, bmp_w, bmp_h, hline, 0.0f, palette_.divider, &clip);
+            const RECT key_rc = offset_rect(layout_.key_rect, ox, oy);
+            fill_rounded_rect_aa(pixels, bmp_w, bmp_h, key_rc, 3.0f, palette_.key_border, &clip);
+            const RECT inner{key_rc.left + 1, key_rc.top + 1, key_rc.right - 1, key_rc.bottom - 1};
+            fill_rounded_rect_aa(pixels, bmp_w, bmp_h, inner, 2.0f, palette_.bg, &clip);
+        }
+
+        // ClearType text over the opaque interior surfaces, clipped inside the card.
+        const int saved = SaveDC(mem);
+        IntersectClipRect(mem, clip.left, clip.top, clip.right, clip.bottom);
+        SetBkMode(mem, TRANSPARENT);
+        draw_line_text(mem, fonts_.preedit, palette_.accent, layout_.segments,
+                       offset_rect(layout_.segment_rect, ox, oy));
+        draw_line_text(mem, fonts_.preedit_latin, palette_.preedit, layout_.pinyin,
+                       offset_rect(layout_.pinyin_rect, ox, oy));
+        if (layout_.show_badge) {
+            draw_line_text(mem, fonts_.icon, palette_.private_text, kGlyphShield,
+                           offset_rect(layout_.badge_icon_rect, ox + header_dx, oy));
+            draw_line_text(mem, fonts_.caption, palette_.private_text, L"隐私",
+                           offset_rect(layout_.badge_text_rect, ox + header_dx, oy));
+        }
+        if (layout_.show_page) {
+            if (model_.has_prev) {
+                draw_line_text(mem, fonts_.icon, palette_.muted, kGlyphChevronLeft,
+                               offset_rect(layout_.prev_rect, ox + header_dx, oy), DT_CENTER);
+            }
+            draw_line_text(mem, fonts_.index, palette_.muted, layout_.page_text,
+                           offset_rect(layout_.page_rect, ox + header_dx, oy), DT_CENTER);
+            if (model_.has_next) {
+                draw_line_text(mem, fonts_.icon, palette_.muted, kGlyphChevronRight,
+                               offset_rect(layout_.next_rect, ox + header_dx, oy), DT_CENTER);
+            }
+        }
+        for (size_t i = 0; i < layout_.items.size(); ++i) {
+            const Item& item = layout_.items[i];
+            const bool active = (i == 0);
+            draw_line_text(mem, fonts_.index, active ? palette_.accent : palette_.muted, item.index_label,
+                           offset_rect(item.index_rect, ox, oy), model_.vertical ? DT_CENTER : DT_LEFT);
+            draw_line_text(mem, item_font(item, active), active ? palette_.active_text : palette_.text, item.text,
+                           offset_rect(item.text_rect, ox, oy));
+            if (!item.tag.empty()) {
+                const int tag_dx = model_.vertical ? ox + dw : ox;
+                draw_line_text(mem, fonts_.caption, item.fix ? palette_.fix_text : palette_.tag_text, item.tag,
+                               offset_rect(item.tag_rect, tag_dx, oy), DT_CENTER);
+            }
+        }
+        if (layout_.show_hint) {
+            draw_line_text(mem, fonts_.keycap, palette_.preedit, L"Enter",
+                           offset_rect(layout_.key_rect, ox, oy), DT_CENTER);
+            draw_line_text(mem, fonts_.caption, palette_.muted, layout_.hint_text,
+                           offset_rect(layout_.hint_text_rect, ox, oy));
+        }
+        if (saved) RestoreDC(mem, saved);
+        (void)card_h;
+    }
+
+    // Atomic layered render: soft drop shadow + anti-aliased rounded card + ClearType text
+    // committed in one UpdateLayeredWindow transaction (zero resize/DWM flicker).
+    void render_layered() {
+        if (!hwnd_) return;
+        const int card_w = std::max(16, static_cast<int>(std::lround(cur_w_)));
+        const int card_h = std::max(16, static_cast<int>(std::lround(cur_h_)));
+        const int card_x = static_cast<int>(std::lround(cur_x_));
+        const int card_y = static_cast<int>(std::lround(cur_y_));
+        const BYTE alpha = static_cast<BYTE>(std::clamp(static_cast<int>(std::lround(opacity_)), 0, 255));
+
+        const int sh_l = scale_px(10, dpi_);
+        const int sh_t = scale_px(6, dpi_);
+        const int sh_r = scale_px(10, dpi_);
+        const int sh_b = scale_px(14, dpi_);
+        const int win_w = card_w + sh_l + sh_r;
+        const int win_h = card_h + sh_t + sh_b;
+        const int win_x = card_x - sh_l;
+        const int win_y = card_y - sh_t;
+
+        HDC screen = GetDC(nullptr);
+        if (!screen) return;
+        if (!ensure_surface(screen, win_w, win_h)) {
+            ReleaseDC(nullptr, screen);
+            return;
+        }
+
+        const float rw = static_cast<float>(card_w) * 0.5f;
+        const float rh = static_cast<float>(card_h) * 0.5f;
+        const float r = std::clamp(static_cast<float>(scale_px(8, dpi_)), 0.0f, std::min(rw, rh));
+        const float cx = static_cast<float>(sh_l) + rw;
+        const float cy = static_cast<float>(sh_t) + rh;
+        const float bx = rw - r;
+        const float by = rh - r;
+        const float sh_oy = static_cast<float>(scale_px(4, dpi_));
+        const float sh_blur = std::max(1.0f, static_cast<float>(scale_px(10, dpi_)));
+        const float max_sh_a = palette_.dark ? 0.36f : 0.16f;
+
+        const uint32_t bg_px = to_pixel(palette_.bg);
+        const float bg_r = static_cast<float>(GetRValue(palette_.bg));
+        const float bg_g = static_cast<float>(GetGValue(palette_.bg));
+        const float bg_b = static_cast<float>(GetBValue(palette_.bg));
+        const float bdr_r = static_cast<float>(GetRValue(palette_.border));
+        const float bdr_g = static_cast<float>(GetGValue(palette_.border));
+        const float bdr_b = static_cast<float>(GetBValue(palette_.border));
+
+        for (int y = 0; y < win_h; ++y) {
+            uint32_t* row = bits_ + static_cast<size_t>(y) * static_cast<size_t>(win_w);
+            uint8_t* mask_row = opaque_mask_.data() + static_cast<size_t>(y) * static_cast<size_t>(win_w);
+            const float py = static_cast<float>(y) + 0.5f;
+            const float dy = std::fabs(py - cy) - by;
+            const float sdy = std::fabs(py - (cy + sh_oy)) - by;
+            for (int x = 0; x < win_w; ++x) {
+                const float px = static_cast<float>(x) + 0.5f;
+                const float dx = std::fabs(px - cx) - bx;
+                const float qx = std::max(dx, 0.0f);
+                const float qy = std::max(dy, 0.0f);
+                const float d_card = std::sqrt(qx * qx + qy * qy) + std::min(std::max(dx, dy), 0.0f) - r;
+                if (d_card <= -1.5f) {
+                    row[x] = bg_px;
+                    mask_row[x] = 1;
+                    continue;
+                }
+                const float outer_a = std::clamp(0.5f - d_card, 0.0f, 1.0f);
+                const float inner_a = std::clamp(-0.5f - d_card, 0.0f, 1.0f);
+                float out_a = outer_a;
+                if (outer_a < 1.0f) {
+                    const float sqy = std::max(sdy, 0.0f);
+                    const float d_sh = std::sqrt(qx * qx + sqy * sqy) + std::min(std::max(dx, sdy), 0.0f) - r;
+                    const float t = std::clamp((d_sh + 1.0f) / sh_blur, 0.0f, 1.0f);
+                    const float sh_a = max_sh_a * (1.0f - t) * (1.0f - t);
+                    out_a = outer_a + sh_a * (1.0f - outer_a);
+                }
+                const float cr = bdr_r + (bg_r - bdr_r) * inner_a;
+                const float cg = bdr_g + (bg_g - bdr_g) * inner_a;
+                const float cb = bdr_b + (bg_b - bdr_b) * inner_a;
+                const uint32_t a8 = static_cast<uint32_t>(out_a * 255.0f + 0.5f);
+                const uint32_t r8 = static_cast<uint32_t>(cr * outer_a + 0.5f);
+                const uint32_t g8 = static_cast<uint32_t>(cg * outer_a + 0.5f);
+                const uint32_t b8 = static_cast<uint32_t>(cb * outer_a + 0.5f);
+                row[x] = (a8 << 24) | (r8 << 16) | (g8 << 8) | b8;
+                mask_row[x] = outer_a >= 1.0f ? 1 : 0;
+            }
+        }
+
+        const RECT clip{sh_l + 2, sh_t + 2, sh_l + card_w - 2, sh_t + card_h - 2};
+        draw_card_contents(mem_dc_, bits_, win_w, win_h, sh_l, sh_t, card_w, card_h, clip);
+        GdiFlush();
+
+        // GDI ClearType text clears alpha to 0 on drawn pixels; restore 0xFF inside the opaque card.
+        const int y_end = sh_t + card_h;
+        const int x_end = sh_l + card_w;
+        for (int y = sh_t; y < y_end; ++y) {
+            uint32_t* row = bits_ + static_cast<size_t>(y) * static_cast<size_t>(win_w);
+            const uint8_t* mask_row = opaque_mask_.data() + static_cast<size_t>(y) * static_cast<size_t>(win_w);
+            for (int x = sh_l; x < x_end; ++x) {
+                if (mask_row[x]) row[x] |= 0xFF000000u;
+            }
+        }
+
+        POINT dst{win_x, win_y};
+        POINT src{0, 0};
+        SIZE sz{win_w, win_h};
+        BLENDFUNCTION blend{AC_SRC_OVER, 0, alpha, AC_SRC_ALPHA};
+        UpdateLayeredWindow(hwnd_, screen, &dst, &sz, mem_dc_, &src, 0, &blend, ULW_ALPHA);
+        ReleaseDC(nullptr, screen);
+    }
+
+    void paint_preview_to(HDC target, int ox, int oy, int w, int h, COLORREF backdrop) {
+        if (w <= 0 || h <= 0) return;
         BITMAPINFO bmi{};
         bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
         bmi.bmiHeader.biWidth = w;
@@ -709,88 +1065,13 @@ private:
 
         auto* pixels = static_cast<uint32_t*>(bits);
         const auto area = static_cast<size_t>(w) * static_cast<size_t>(h);
-        if (rounded) {
-            std::fill_n(pixels, area, to_pixel(backdrop));
-            const float r = static_cast<float>(scale_px(8, dpi_));
-            fill_rounded_rect_aa(pixels, w, h, RECT{0, 0, w, h}, r, palette_.border);
-            fill_rounded_rect_aa(pixels, w, h, RECT{1, 1, w - 1, h - 1}, r - 1.0f, palette_.bg);
-        } else {
-            std::fill_n(pixels, area, to_pixel(palette_.bg));
-            // 1px client border on Windows 10, where DWM draws no rounded frame.
-            if (!dwm_rounded_ && w >= 2 && h >= 2) {
-                const uint32_t bdr = to_pixel(palette_.border);
-                const auto row = static_cast<size_t>(w);
-                std::fill_n(pixels, row, bdr);
-                std::fill_n(pixels + static_cast<size_t>(h - 1) * row, row, bdr);
-                for (size_t y = 0; y < static_cast<size_t>(h); ++y) {
-                    pixels[y * row] = bdr;
-                    pixels[y * row + row - 1] = bdr;
-                }
-            }
-        }
+        std::fill_n(pixels, area, to_pixel(backdrop));
+        const float r = static_cast<float>(scale_px(8, dpi_));
+        fill_rounded_rect_aa(pixels, w, h, RECT{0, 0, w, h}, r, palette_.border);
+        fill_rounded_rect_aa(pixels, w, h, RECT{1, 1, w - 1, h - 1}, r - 1.0f, palette_.bg);
 
-        const float small_r = static_cast<float>(scale_px(4, dpi_));
-        if (layout_.show_badge) {
-            fill_rounded_rect_aa(pixels, w, h, layout_.badge_rect, small_r, palette_.private_bg);
-        }
-        if (!layout_.items.empty()) {
-            fill_rounded_rect_aa(pixels, w, h, layout_.items[0].pill, static_cast<float>(scale_px(6, dpi_)),
-                                 palette_.active_bg);
-        }
-        for (const auto& item : layout_.items) {
-            if (!item.tag.empty()) {
-                fill_rounded_rect_aa(pixels, w, h, item.tag_rect, small_r, item.fix ? palette_.fix_bg : palette_.tag_bg);
-            }
-        }
-        // One accent underline under the selected segments.
-        if (!layout_.segments.empty()) {
-            const int thick = std::max(1, MulDiv(3, static_cast<int>(dpi_), 192));
-            const RECT line{layout_.segment_rect.left, layout_.segment_rect.bottom, layout_.segment_rect.right,
-                            layout_.segment_rect.bottom + thick};
-            fill_rounded_rect_aa(pixels, w, h, line, 0.0f, palette_.accent);
-        }
-        fill_rounded_rect_aa(pixels, w, h, layout_.caret_rect, 0.0f, palette_.accent);
-        if (layout_.show_hint) {
-            fill_rounded_rect_aa(pixels, w, h, layout_.hint_line, 0.0f, palette_.divider);
-            fill_rounded_rect_aa(pixels, w, h, layout_.key_rect, 3.0f, palette_.key_border);
-            const RECT inner{layout_.key_rect.left + 1, layout_.key_rect.top + 1, layout_.key_rect.right - 1,
-                             layout_.key_rect.bottom - 1};
-            fill_rounded_rect_aa(pixels, w, h, inner, 2.0f, palette_.bg);
-        }
-
-        // ClearType text over the opaque surfaces.
-        SetBkMode(mem, TRANSPARENT);
-        draw_line_text(mem, fonts_.preedit, palette_.accent, layout_.segments, layout_.segment_rect);
-        draw_line_text(mem, fonts_.preedit_latin, palette_.preedit, layout_.pinyin, layout_.pinyin_rect);
-        if (layout_.show_badge) {
-            draw_line_text(mem, fonts_.icon, palette_.private_text, kGlyphShield, layout_.badge_icon_rect);
-            draw_line_text(mem, fonts_.caption, palette_.private_text, L"隐私", layout_.badge_text_rect);
-        }
-        if (layout_.show_page) {
-            if (model_.has_prev) {
-                draw_line_text(mem, fonts_.icon, palette_.muted, kGlyphChevronLeft, layout_.prev_rect, DT_CENTER);
-            }
-            draw_line_text(mem, fonts_.index, palette_.muted, layout_.page_text, layout_.page_rect, DT_CENTER);
-            if (model_.has_next) {
-                draw_line_text(mem, fonts_.icon, palette_.muted, kGlyphChevronRight, layout_.next_rect, DT_CENTER);
-            }
-        }
-        for (size_t i = 0; i < layout_.items.size(); ++i) {
-            const Item& item = layout_.items[i];
-            const bool active = (i == 0);
-            draw_line_text(mem, fonts_.index, active ? palette_.accent : palette_.muted, item.index_label,
-                           item.index_rect, model_.vertical ? DT_CENTER : DT_LEFT);
-            draw_line_text(mem, item_font(item, active), active ? palette_.active_text : palette_.text, item.text,
-                           item.text_rect);
-            if (!item.tag.empty()) {
-                draw_line_text(mem, fonts_.caption, item.fix ? palette_.fix_text : palette_.tag_text, item.tag,
-                               item.tag_rect, DT_CENTER);
-            }
-        }
-        if (layout_.show_hint) {
-            draw_line_text(mem, fonts_.keycap, palette_.preedit, L"Enter", layout_.key_rect, DT_CENTER);
-            draw_line_text(mem, fonts_.caption, palette_.muted, layout_.hint_text, layout_.hint_text_rect);
-        }
+        const RECT clip{2, 2, w - 2, h - 2};
+        draw_card_contents(mem, pixels, w, h, 0, 0, w, h, clip);
 
         BitBlt(target, ox, oy, w, h, mem, 0, 0, SRCCOPY);
         SelectObject(mem, old_bmp);
@@ -798,10 +1079,14 @@ private:
         DeleteObject(dib);
     }
 
-    void paint(HDC target) {
-        RECT client{};
-        GetClientRect(hwnd_, &client);
-        paint_to(target, 0, 0, client.right - client.left, client.bottom - client.top, false, 0);
+    void on_timer() {
+        if (!visible_) {
+            stop_anim();
+            return;
+        }
+        advance_anim(GetTickCount64());
+        render_layered();
+        if (anim_settled()) stop_anim();
     }
 
     static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -816,16 +1101,9 @@ private:
                 return 1;
             case WM_MOUSEACTIVATE:
                 return MA_NOACTIVATE;
-            case WM_PRINTCLIENT:
-                if (self && wp) self->paint(reinterpret_cast<HDC>(wp));
+            case WM_TIMER:
+                if (self && wp == kAnimTimer) self->on_timer();
                 return 0;
-            case WM_PAINT: {
-                PAINTSTRUCT ps{};
-                HDC dc = BeginPaint(hwnd, &ps);
-                if (self && dc) self->paint(dc);
-                EndPaint(hwnd, &ps);
-                return 0;
-            }
             default:
                 break;
         }
@@ -834,7 +1112,29 @@ private:
 
     HWND hwnd_ = nullptr;
     UINT dpi_ = 96;
-    bool dwm_rounded_ = false;
+    bool visible_ = false;
+    bool anim_running_ = false;
+    bool has_last_caret_ = false;
+    RECT last_caret_{};
+    HMONITOR last_mon_ = nullptr;
+    float target_x_ = 0.0f;
+    float target_y_ = 0.0f;
+    float target_w_ = 0.0f;
+    float target_h_ = 0.0f;
+    float cur_x_ = 0.0f;
+    float cur_y_ = 0.0f;
+    float cur_w_ = 0.0f;
+    float cur_h_ = 0.0f;
+    float opacity_ = 0.0f;
+    ULONGLONG appear_start_ms_ = 0;
+    ULONGLONG last_tick_ms_ = 0;
+    HBITMAP dib_ = nullptr;
+    HDC mem_dc_ = nullptr;
+    HGDIOBJ old_bmp_ = nullptr;
+    uint32_t* bits_ = nullptr;
+    int surf_w_ = 0;
+    int surf_h_ = 0;
+    std::vector<uint8_t> opaque_mask_;
     Fonts fonts_{};
     Palette palette_{};
     CandidateModel model_{};

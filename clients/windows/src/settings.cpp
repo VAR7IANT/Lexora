@@ -329,7 +329,7 @@ void build_model(Ui& ui) {
     static const KeyRow kKeys[] = {
         {L"切换中文 / 英文", L"任务栏的输入法图标同步切换", {L"Ctrl", L"空格"}},
         {L"选择候选", L"空格选首选，数字键选对应候选", {L"空格", L"1–5"}},
-        {L"翻页", L"每页 5 个候选", {L"PgUp", L"PgDn"}},
+        {L"翻页", L"每页 5 个候选，支持方向键和 PgUp / PgDn", {L"↑↓←→", L"PgUp/PgDn"}},
         {L"原样上屏字母", L"不转成中文，直接输入打过的字母", {L"Enter", nullptr}},
         {L"删除 / 取消", L"退格删一个字母，Esc 取消本次输入", {L"Backspace", L"Esc"}},
         {L"拼音分隔", L"在有歧义的拼音之间切开，如 xi'an", {L"'", nullptr}},
