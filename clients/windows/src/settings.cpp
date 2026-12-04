@@ -47,6 +47,9 @@ struct Control {
     bool enabled = true;
     int width = 0;  // at 96 dpi
     RECT rc{};
+    bool applied = false;
+    bool applied_visible = false;
+    RECT applied_rc{};
 };
 
 enum class RowKind { Setting, Preview, Banner, Tags, Keys };
@@ -125,8 +128,40 @@ struct Ui {
     int content_height = 0;  // tallest page, used to size the window
     int page_height = 0;     // the open page, for scrolling
     int scroll = 0;          // content scroll offset in pixels
+    bool in_layout = false;
+    bool show_focus = false;  // only show keyboard focus ring on Tab / arrow navigation
     lexora_ui::CandidateWindow preview;
 };
+
+WNDPROC g_button_proc = nullptr;
+
+void set_focus_cue(Ui& ui, bool visible) {
+    const bool changed = ui.show_focus != visible;
+    ui.show_focus = visible;
+    if (ui.hwnd) {
+        SendMessageW(ui.hwnd, WM_CHANGEUISTATE,
+                     MAKEWPARAM(visible ? UIS_CLEAR : UIS_SET, UISF_HIDEFOCUS), 0);
+    }
+    if (changed && ui.hwnd) {
+        HWND focused = GetFocus();
+        if (focused && IsChild(ui.hwnd, focused)) {
+            InvalidateRect(focused, nullptr, FALSE);
+        }
+    }
+}
+
+LRESULT CALLBACK button_subclass_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_ERASEBKGND) return 1;
+    if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK || msg == WM_RBUTTONDOWN) {
+        HWND parent = GetParent(hwnd);
+        if (parent) {
+            if (auto* ui = reinterpret_cast<Ui*>(GetWindowLongPtrW(parent, GWLP_USERDATA))) {
+                set_focus_cue(*ui, false);
+            }
+        }
+    }
+    return CallWindowProcW(g_button_proc, hwnd, msg, wp, lp);
+}
 
 int spx(int px, UINT dpi) {
     return MulDiv(px, static_cast<int>(dpi), 96);
@@ -167,9 +202,19 @@ void set_dark_title(HWND hwnd, bool dark) {
         }
         return nullptr;
     }();
-    if (!set_attr) return;
-    const BOOL value = dark ? TRUE : FALSE;
-    set_attr(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &value, sizeof(value));
+    if (set_attr) {
+        const BOOL value = dark ? TRUE : FALSE;
+        set_attr(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &value, sizeof(value));
+    }
+    using SetWindowThemeFn = HRESULT(WINAPI*)(HWND, LPCWSTR, LPCWSTR);
+    static const auto set_theme = []() -> SetWindowThemeFn {
+        if (auto uxt = LoadLibraryExW(L"uxtheme.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) {
+            return reinterpret_cast<SetWindowThemeFn>(
+                reinterpret_cast<void*>(GetProcAddress(uxt, "SetWindowTheme")));
+        }
+        return nullptr;
+    }();
+    if (set_theme) set_theme(hwnd, dark ? L"DarkMode_Explorer" : L"Explorer", nullptr);
 }
 
 bool save(const wchar_t* name, DWORD value) {
@@ -336,7 +381,12 @@ void create_controls(Ui& ui) {
         const auto id = static_cast<INT_PTR>(kFirstId + static_cast<UINT>(i));
         ctl.hwnd = CreateWindowExW(0, L"BUTTON", ctl.label.c_str(), WS_CHILD | WS_TABSTOP | BS_OWNERDRAW | BS_NOTIFY, 0, 0, 0, 0,
                                    ui.hwnd, reinterpret_cast<HMENU>(id), GetModuleHandleW(nullptr), nullptr);
-        if (ctl.hwnd && !ctl.enabled) EnableWindow(ctl.hwnd, FALSE);
+        if (ctl.hwnd) {
+            const auto prev = reinterpret_cast<WNDPROC>(
+                SetWindowLongPtrW(ctl.hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(button_subclass_proc)));
+            if (!g_button_proc && prev && prev != button_subclass_proc) g_button_proc = prev;
+            if (!ctl.enabled) EnableWindow(ctl.hwnd, FALSE);
+        }
     }
 }
 
@@ -394,7 +444,7 @@ void make_fonts(Ui& ui) {
 constexpr int kNavWidth = 232;
 constexpr int kClientWidth = 940;
 
-void layout_once(Ui& ui) {
+void compute_layout(Ui& ui) {
     const UINT d = ui.dpi;
     const auto s = [d](int v) { return spx(v, d); };
 
@@ -451,12 +501,28 @@ void layout_once(Ui& ui) {
         tallest = std::max(tallest, bottom);
     }
     ui.content_height = tallest;
+}
 
-    HDWP batch = BeginDeferWindowPos(static_cast<int>(ui.controls.size()));
+void apply_control_positions(Ui& ui) {
+    int pending = 0;
     for (const auto& ctl : ui.controls) {
         if (!ctl.hwnd) continue;
         const bool visible = ctl.page < 0 || ctl.page == ui.page;
-        const UINT flags = SWP_NOZORDER | SWP_NOACTIVATE | (visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW);
+        if (!ctl.applied || ctl.applied_visible != visible || !EqualRect(&ctl.applied_rc, &ctl.rc)) {
+            ++pending;
+        }
+    }
+    if (pending == 0) return;
+
+    HDWP batch = BeginDeferWindowPos(pending);
+    for (auto& ctl : ui.controls) {
+        if (!ctl.hwnd) continue;
+        const bool visible = ctl.page < 0 || ctl.page == ui.page;
+        const bool vis_changed = !ctl.applied || ctl.applied_visible != visible;
+        const bool rc_changed = !ctl.applied || !EqualRect(&ctl.applied_rc, &ctl.rc);
+        if (!vis_changed && !rc_changed) continue;
+        UINT flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_NOREDRAW;
+        if (vis_changed) flags |= visible ? SWP_SHOWWINDOW : SWP_HIDEWINDOW;
         const int w = ctl.rc.right - ctl.rc.left;
         const int h = ctl.rc.bottom - ctl.rc.top;
         if (batch) {
@@ -464,6 +530,9 @@ void layout_once(Ui& ui) {
         } else {
             SetWindowPos(ctl.hwnd, nullptr, ctl.rc.left, ctl.rc.top, w, h, flags);
         }
+        ctl.applied = true;
+        ctl.applied_visible = visible;
+        ctl.applied_rc = ctl.rc;
     }
     if (batch) EndDeferWindowPos(batch);
 }
@@ -477,13 +546,15 @@ int client_height(const Ui& ui) {
 // Lays out the open page at the current scroll offset, keeps the offset in range and
 // shows the vertical scroll bar only when the page is taller than the window.
 void layout(Ui& ui) {
-    layout_once(ui);
+    if (ui.in_layout) return;
+    ui.in_layout = true;
+    compute_layout(ui);
     const int view = client_height(ui);
     const int max_scroll = std::max(0, ui.page_height - view);
     const int clamped = std::clamp(ui.scroll, 0, max_scroll);
     if (clamped != ui.scroll) {
         ui.scroll = clamped;
-        layout_once(ui);
+        compute_layout(ui);
     }
     SCROLLINFO si{};
     si.cbSize = sizeof(si);
@@ -493,13 +564,20 @@ void layout(Ui& ui) {
     si.nPage = static_cast<UINT>(std::max(0, view));
     si.nPos = ui.scroll;
     SetScrollInfo(ui.hwnd, SB_VERT, &si, TRUE);
+    // Showing or hiding the vertical scrollbar changes the client width.
+    compute_layout(ui);
+    apply_control_positions(ui);
+    ui.in_layout = false;
 }
 
 void scroll_to(Ui& ui, int offset) {
-    const int before = ui.scroll;
-    ui.scroll = offset;
+    const int view = client_height(ui);
+    const int max_scroll = std::max(0, ui.page_height - view);
+    const int clamped = std::clamp(offset, 0, max_scroll);
+    if (clamped == ui.scroll) return;
+    ui.scroll = clamped;
     layout(ui);
-    if (ui.scroll != before) RedrawWindow(ui.hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+    RedrawWindow(ui.hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
 }
 
 // Keyboard focus on a control below or above the visible area scrolls it into view.
@@ -595,6 +673,48 @@ public:
         fill(rc, r, border);
         const RECT inner{rc.left + 1, rc.top + 1, rc.right - 1, rc.bottom - 1};
         fill(inner, r - 1.0f, inside);
+    }
+    void ring(const RECT& rc, float radius, float thickness, COLORREF color) {
+        const int x0 = std::max(0, static_cast<int>(rc.left));
+        const int y0 = std::max(0, static_cast<int>(rc.top));
+        const int x1 = std::min(w_, static_cast<int>(rc.right));
+        const int y1 = std::min(h_, static_cast<int>(rc.bottom));
+        if (x0 >= x1 || y0 >= y1) return;
+        const float rw = static_cast<float>(rc.right - rc.left) * 0.5f;
+        const float rh = static_cast<float>(rc.bottom - rc.top) * 0.5f;
+        const float r = std::clamp(radius, 0.0f, std::min(rw, rh));
+        const float cx = static_cast<float>(rc.left) + rw;
+        const float cy = static_cast<float>(rc.top) + rh;
+        const float bx = rw - r;
+        const float by = rh - r;
+        const int sr = GetRValue(color);
+        const int sg = GetGValue(color);
+        const int sb = GetBValue(color);
+        for (int y = y0; y < y1; ++y) {
+            uint32_t* row = px_ + static_cast<size_t>(y) * static_cast<size_t>(w_);
+            const float py = static_cast<float>(y) + 0.5f;
+            const float dy = std::fabs(py - cy) - by;
+            for (int x = x0; x < x1; ++x) {
+                const float px = static_cast<float>(x) + 0.5f;
+                const float dx = std::fabs(px - cx) - bx;
+                const float qx = std::max(dx, 0.0f);
+                const float qy = std::max(dy, 0.0f);
+                const float dist = std::sqrt(qx * qx + qy * qy) + std::min(std::max(dx, dy), 0.0f) - r;
+                const float outer_a = std::clamp(0.5f - dist, 0.0f, 1.0f);
+                const float inner_a = std::clamp(0.5f + dist + thickness, 0.0f, 1.0f);
+                const float alpha = std::min(outer_a, inner_a);
+                if (alpha <= 0.0f) continue;
+                const uint32_t dst = row[x];
+                const int dr = static_cast<int>((dst >> 16) & 0xFFu);
+                const int dg = static_cast<int>((dst >> 8) & 0xFFu);
+                const int db = static_cast<int>(dst & 0xFFu);
+                const int nr = static_cast<int>(static_cast<float>(dr) + static_cast<float>(sr - dr) * alpha + 0.5f);
+                const int ng = static_cast<int>(static_cast<float>(dg) + static_cast<float>(sg - dg) * alpha + 0.5f);
+                const int nb = static_cast<int>(static_cast<float>(db) + static_cast<float>(sb - db) * alpha + 0.5f);
+                row[x] = (0xFFu << 24) | (static_cast<uint32_t>(nr) << 16) |
+                         (static_cast<uint32_t>(ng) << 8) | static_cast<uint32_t>(nb);
+            }
+        }
     }
 
 private:
@@ -907,9 +1027,10 @@ void draw_control(Ui& ui, const DRAWITEMSTRUCT* dis) {
         }
     }
 
-    if ((dis->itemState & ODS_FOCUS) && !(dis->itemState & ODS_NOFOCUSRECT)) {
-        RECT focus = inset(all, 1, 1);
-        DrawFocusRect(dc, &focus);
+    if (ui.show_focus && (dis->itemState & ODS_FOCUS) && !(dis->itemState & ODS_NOFOCUSRECT)) {
+        const float focus_r = static_cast<float>(ctl.kind == Kind::Nav || ctl.kind == Kind::Toggle ? s(6) : s(5));
+        const float thickness = std::max(1.5f, static_cast<float>(s(2)));
+        cv.ring(all, focus_r, thickness, c.text);
     }
     BitBlt(dis->hDC, dis->rcItem.left, dis->rcItem.top, w, h, dc, 0, 0, SRCCOPY);
 }
@@ -918,7 +1039,7 @@ void draw_control(Ui& ui, const DRAWITEMSTRUCT* dis) {
 
 void refresh(Ui& ui) {
     update_names(ui);
-    RedrawWindow(ui.hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+    RedrawWindow(ui.hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
 }
 
 void apply_theme(Ui& ui) {
@@ -935,9 +1056,11 @@ void on_click(Ui& ui, size_t index) {
     const Control& ctl = ui.controls[index];
     switch (ctl.kind) {
         case Kind::Nav:
-            ui.page = static_cast<int>(ctl.value);
-            ui.scroll = 0;
-            layout(ui);
+            if (ui.page != static_cast<int>(ctl.value)) {
+                ui.page = static_cast<int>(ctl.value);
+                ui.scroll = 0;
+                layout(ui);
+            }
             break;
         case Kind::Segment:
             if (!save(ctl.setting, ctl.value)) failed(ui.hwnd);
@@ -986,8 +1109,21 @@ LRESULT CALLBACK settings_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
             build_model(*ui);
             create_controls(*ui);
             update_names(*ui);
+            SendMessageW(window, WM_CHANGEUISTATE, MAKEWPARAM(UIS_SET, UISF_HIDEFOCUS | UISF_HIDEACCEL), 0);
             fit_window(*ui);
             return 0;
+        case WM_UPDATEUISTATE:
+            if (ui && (HIWORD(wp) & UISF_HIDEFOCUS)) {
+                if (LOWORD(wp) == UIS_SET) ui->show_focus = false;
+                else if (LOWORD(wp) == UIS_CLEAR) ui->show_focus = true;
+            }
+            break;
+        case WM_LBUTTONDOWN:
+        case WM_RBUTTONDOWN:
+            if (ui) set_focus_cue(*ui, false);
+            break;
+        case WM_CTLCOLORBTN:
+            return reinterpret_cast<LRESULT>(GetStockObject(NULL_BRUSH));
         case WM_DPICHANGED:
             if (ui && lp) {
                 const UINT dpi = HIWORD(wp);
@@ -1007,9 +1143,9 @@ LRESULT CALLBACK settings_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
             }
             break;
         case WM_SIZE:
-            if (ui && !ui->controls.empty()) {
+            if (ui && !ui->controls.empty() && !ui->in_layout) {
                 layout(*ui);
-                RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+                RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
             }
             break;
         case WM_VSCROLL:
@@ -1049,6 +1185,9 @@ LRESULT CALLBACK settings_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
             break;
         case WM_ERASEBKGND:
             return 1;
+        case WM_PRINTCLIENT:
+            if (ui && wp) paint(*ui, reinterpret_cast<HDC>(wp));
+            return 0;
         case WM_PAINT: {
             PAINTSTRUCT ps{};
             HDC dc = BeginPaint(window, &ps);
@@ -1109,6 +1248,19 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     UpdateWindow(window);
     MSG message{};
     while (GetMessageW(&message, nullptr, 0, 0) > 0) {
+        if (message.message == WM_KEYDOWN) {
+            switch (message.wParam) {
+                case VK_TAB:
+                case VK_UP:
+                case VK_DOWN:
+                case VK_LEFT:
+                case VK_RIGHT:
+                    set_focus_cue(ui, true);
+                    break;
+                default:
+                    break;
+            }
+        }
         if (IsDialogMessageW(window, &message)) continue;
         TranslateMessage(&message);
         DispatchMessageW(&message);
