@@ -101,6 +101,10 @@ pub trait Engine: Send {
 - `LiteEngine`：Rust 实现的拼音切分 + 词典检索 + 二元语言模型，用于测试与降级。
 - `PersonalizedEngine<E: Engine>`：包装任意引擎，对候选做个性化重排序、注入用户词和快捷短语、执行黑名单，并在**非敏感上下文**中学习。
 
+### 可选算法接口（2026-12-05）
+
+`core/engine::algorithm` 在独立模块定义候选身份/原生索引和有界离线排序契约，不改变既有 Engine trait、Rime 原生选择或桌面 ABI。无模型模式保持原候选，错误/超时整批回退。模型清单仅结构校验，未提供权重加载与可信签名；当前也未把模型挂入桌面组字链。实际线程/资源边界见 [算法接口](algorithm-interface.md)，跨 Agent 文件责任见 [并行交接](parallel-development.md)。
+
 ## 5. 数据流与隐私边界
 
 1. 按键 → 前端 → `lexora_process_key()` → 引擎生成候选 → 个性化重排 → 前端绘制候选窗。

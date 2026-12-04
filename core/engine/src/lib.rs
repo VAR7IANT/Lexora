@@ -15,3 +15,9 @@ pub use candidate::{Candidate, CandidateSource, Commit};
 pub use context::{FieldKind, InputContext, LearningDecision};
 pub use engine::{Engine, EngineInfo, Query};
 pub use error::EngineError;
+
+/// Versioned, optional offline model integration boundary.
+pub mod algorithm;
+
+/// Framework-neutral model manifest validation (not signature authentication).
+pub mod model;
