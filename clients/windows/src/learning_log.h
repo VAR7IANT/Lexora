@@ -1,0 +1,445 @@
+#pragma once
+
+#include "common.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace lexora_learning {
+
+constexpr uint32_t kMagic = 0x474C584Cu;  // "LXLG"
+constexpr uint32_t kVersion = 1;
+constexpr size_t kMaxEntries = 2048;
+constexpr size_t kMaxFieldBytes = 64;
+constexpr size_t kMaxBlobBytes = 512 * 1024;
+
+enum class Mastery : int {
+    Beginner = 0,     // 1 time: 初识
+    Familiar = 1,     // 2-4 times: 熟悉
+    Frequent = 2,     // 5-9 times: 常用
+    Mastered = 3,     // 10+ times: 精通
+};
+
+struct Entry {
+    std::wstring code;
+    std::wstring word;
+    uint32_t count = 0;
+    uint64_t first_seen_ms = 0;
+    uint64_t last_seen_ms = 0;
+};
+
+struct Summary {
+    std::vector<Entry> entries;  // sorted by last_seen_ms desc
+    uint64_t total_commits = 0;
+    uint32_t tier_counts[4]{0, 0, 0, 0};
+    int avg_mastery_percent = 0;
+};
+
+inline Mastery mastery_of(uint32_t count) {
+    if (count >= 10) return Mastery::Mastered;
+    if (count >= 5) return Mastery::Frequent;
+    if (count >= 2) return Mastery::Familiar;
+    return Mastery::Beginner;
+}
+
+inline const wchar_t* mastery_label(Mastery level) {
+    switch (level) {
+        case Mastery::Mastered: return L"精通";
+        case Mastery::Frequent: return L"常用";
+        case Mastery::Familiar: return L"熟悉";
+        case Mastery::Beginner:
+        default: return L"初识";
+    }
+}
+
+inline int mastery_percent(uint32_t count) {
+    if (count == 0) return 0;
+    if (count == 1) return 20;
+    if (count == 2) return 38;
+    if (count == 3) return 52;
+    if (count == 4) return 64;
+    if (count < 10) return 72 + static_cast<int>((count - 5) * 5);
+    return 100;
+}
+
+inline bool is_learnable_cjk(const std::wstring& text) {
+    if (text.empty() || text.size() > 4) return false;
+    for (wchar_t ch : text) {
+        if (ch < 0x4E00 || ch > 0x9FFF) return false;
+    }
+    return true;
+}
+
+inline std::wstring compact_code(const std::wstring& raw) {
+    std::wstring out;
+    out.reserve(raw.size());
+    for (wchar_t ch : raw) {
+        if (ch >= L'a' && ch <= L'z') out.push_back(ch);
+        else if (ch >= L'A' && ch <= L'Z') out.push_back(static_cast<wchar_t>(ch - L'A' + L'a'));
+    }
+    return out;
+}
+
+inline uint64_t now_epoch_ms() {
+    FILETIME ft{};
+    GetSystemTimeAsFileTime(&ft);
+    ULARGE_INTEGER ui{};
+    ui.LowPart = ft.dwLowDateTime;
+    ui.HighPart = ft.dwHighDateTime;
+    constexpr uint64_t kEpochDiff100ns = 116444736000000000ULL;
+    if (ui.QuadPart < kEpochDiff100ns) return 0;
+    return (ui.QuadPart - kEpochDiff100ns) / 10000ULL;
+}
+
+inline std::wstring format_time_ago(uint64_t seen_ms, uint64_t now_ms) {
+    if (seen_ms == 0) return L"";
+    if (now_ms >= seen_ms) {
+        const uint64_t diff_sec = (now_ms - seen_ms) / 1000ULL;
+        if (diff_sec < 60) return L"刚刚";
+        if (diff_sec < 3600) return std::to_wstring(diff_sec / 60ULL) + L" 分钟前";
+        if (diff_sec < 86400) return std::to_wstring(diff_sec / 3600ULL) + L" 小时前";
+    }
+    constexpr uint64_t kEpochDiff100ns = 116444736000000000ULL;
+    ULARGE_INTEGER ui{};
+    ui.QuadPart = seen_ms * 10000ULL + kEpochDiff100ns;
+    FILETIME utc{ui.LowPart, ui.HighPart};
+    FILETIME local{};
+    SYSTEMTIME st{};
+    if (FileTimeToLocalFileTime(&utc, &local) && FileTimeToSystemTime(&local, &st)) {
+        wchar_t buf[32]{};
+        std::swprintf(buf, 32, L"%02u-%02u %02u:%02u",
+                      static_cast<unsigned>(st.wMonth), static_cast<unsigned>(st.wDay),
+                      static_cast<unsigned>(st.wHour), static_cast<unsigned>(st.wMinute));
+        return buf;
+    }
+    return L"";
+}
+
+namespace detail {
+
+struct CryptoBlob {
+    DWORD cbData;
+    BYTE* pbData;
+};
+
+using CryptProtectDataFn = BOOL(WINAPI*)(CryptoBlob*, LPCWSTR, CryptoBlob*, PVOID, PVOID, DWORD, CryptoBlob*);
+using CryptUnprotectDataFn = BOOL(WINAPI*)(CryptoBlob*, LPWSTR*, CryptoBlob*, PVOID, PVOID, DWORD, CryptoBlob*);
+
+constexpr DWORD kCryptProtectUiForbidden = 0x1;
+
+inline HMODULE crypt32() {
+    static HMODULE mod = LoadLibraryExW(L"crypt32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    return mod;
+}
+
+inline bool dpapi_protect(const std::vector<uint8_t>& plain, std::vector<uint8_t>& out) {
+    HMODULE mod = crypt32();
+    if (!mod) return false;
+    static const auto fn = reinterpret_cast<CryptProtectDataFn>(
+        reinterpret_cast<void*>(GetProcAddress(mod, "CryptProtectData")));
+    if (!fn) return false;
+    static const uint8_t kEntropy[] = "Lexora.LearningLog.v1";
+    CryptoBlob in{static_cast<DWORD>(plain.size()), const_cast<BYTE*>(plain.data())};
+    CryptoBlob ent{static_cast<DWORD>(sizeof(kEntropy) - 1), const_cast<BYTE*>(kEntropy)};
+    CryptoBlob enc{};
+    if (!fn(&in, L"Lexora Learning Log", &ent, nullptr, nullptr, kCryptProtectUiForbidden, &enc) ||
+        !enc.pbData || enc.cbData == 0) {
+        return false;
+    }
+    out.assign(enc.pbData, enc.pbData + enc.cbData);
+    LocalFree(enc.pbData);
+    return true;
+}
+
+inline bool dpapi_unprotect(const std::vector<uint8_t>& cipher, std::vector<uint8_t>& plain) {
+    HMODULE mod = crypt32();
+    if (!mod) return false;
+    static const auto fn = reinterpret_cast<CryptUnprotectDataFn>(
+        reinterpret_cast<void*>(GetProcAddress(mod, "CryptUnprotectData")));
+    if (!fn) return false;
+    static const uint8_t kEntropy[] = "Lexora.LearningLog.v1";
+    CryptoBlob in{static_cast<DWORD>(cipher.size()), const_cast<BYTE*>(cipher.data())};
+    CryptoBlob ent{static_cast<DWORD>(sizeof(kEntropy) - 1), const_cast<BYTE*>(kEntropy)};
+    CryptoBlob dec{};
+    if (!fn(&in, nullptr, &ent, nullptr, nullptr, kCryptProtectUiForbidden, &dec) || !dec.pbData) {
+        return false;
+    }
+    plain.assign(dec.pbData, dec.pbData + dec.cbData);
+    SecureZeroMemory(dec.pbData, dec.cbData);
+    LocalFree(dec.pbData);
+    return true;
+}
+
+inline std::wstring store_dir() {
+    wchar_t buf[MAX_PATH]{};
+    const DWORD len = GetEnvironmentVariableW(L"LOCALAPPDATA", buf, MAX_PATH);
+    if (len == 0 || len >= MAX_PATH - 16) return {};
+    return std::wstring(buf, len) + L"\\Lexora";
+}
+
+inline std::wstring store_path() {
+    const auto dir = store_dir();
+    if (dir.empty()) return {};
+    return dir + L"\\learning_log.dat";
+}
+
+struct ScopedMutex {
+    HANDLE handle = nullptr;
+    bool locked = false;
+    explicit ScopedMutex(DWORD timeout_ms = 200) {
+        handle = CreateMutexW(nullptr, FALSE, L"Local\\LexoraLearningLogMutex");
+        if (handle) {
+            const DWORD w = WaitForSingleObject(handle, timeout_ms);
+            locked = (w == WAIT_OBJECT_0 || w == WAIT_ABANDONED);
+        }
+    }
+    ~ScopedMutex() {
+        if (handle) {
+            if (locked) ReleaseMutex(handle);
+            CloseHandle(handle);
+        }
+    }
+};
+
+template <typename T>
+void write_pod(std::vector<uint8_t>& dst, const T& v) {
+    const auto* p = reinterpret_cast<const uint8_t*>(&v);
+    dst.insert(dst.end(), p, p + sizeof(T));
+}
+
+template <typename T>
+bool read_pod(const std::vector<uint8_t>& src, size_t& pos, T& v) {
+    if (pos + sizeof(T) > src.size()) return false;
+    std::memcpy(&v, src.data() + pos, sizeof(T));
+    pos += sizeof(T);
+    return true;
+}
+
+inline bool read_file_bytes(const std::wstring& path, std::vector<uint8_t>& out) {
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER sz{};
+    if (!GetFileSizeEx(f, &sz) || sz.QuadPart <= 0 || static_cast<size_t>(sz.QuadPart) > kMaxBlobBytes) {
+        CloseHandle(f);
+        return false;
+    }
+    out.resize(static_cast<size_t>(sz.QuadPart));
+    DWORD got = 0;
+    const BOOL ok = ReadFile(f, out.data(), static_cast<DWORD>(out.size()), &got, nullptr);
+    CloseHandle(f);
+    if (!ok || got != out.size()) {
+        out.clear();
+        return false;
+    }
+    return true;
+}
+
+inline bool write_file_atomic(const std::wstring& dir, const std::wstring& path,
+                              const std::vector<uint8_t>& data) {
+    if (!CreateDirectoryW(dir.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) return false;
+    const std::wstring tmp = path + L".tmp";
+    HANDLE f = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    DWORD written = 0;
+    const BOOL ok = WriteFile(f, data.data(), static_cast<DWORD>(data.size()), &written, nullptr);
+    CloseHandle(f);
+    if (!ok || written != data.size()) {
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
+    if (!MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
+    return true;
+}
+
+inline bool parse_entries(const std::vector<uint8_t>& plain, std::vector<Entry>& entries) {
+    entries.clear();
+    size_t pos = 0;
+    uint32_t magic = 0;
+    uint32_t version = 0;
+    uint32_t count = 0;
+    uint64_t reserved = 0;
+    if (!read_pod(plain, pos, magic) || magic != kMagic) return false;
+    if (!read_pod(plain, pos, version) || version != kVersion) return false;
+    if (!read_pod(plain, pos, count) || count > kMaxEntries) return false;
+    if (!read_pod(plain, pos, reserved)) return false;
+
+    entries.reserve(count);
+    for (uint32_t i = 0; i < count; ++i) {
+        uint16_t code_len = 0;
+        uint16_t word_len = 0;
+        if (!read_pod(plain, pos, code_len) || code_len == 0 || code_len > kMaxFieldBytes) return false;
+        if (pos + code_len > plain.size()) return false;
+        const std::string code_u8(reinterpret_cast<const char*>(plain.data() + pos), code_len);
+        pos += code_len;
+
+        if (!read_pod(plain, pos, word_len) || word_len == 0 || word_len > kMaxFieldBytes) return false;
+        if (pos + word_len > plain.size()) return false;
+        const std::string word_u8(reinterpret_cast<const char*>(plain.data() + pos), word_len);
+        pos += word_len;
+
+        Entry e{};
+        e.code = from_utf8(code_u8);
+        e.word = from_utf8(word_u8);
+        if (!read_pod(plain, pos, e.count)) return false;
+        if (!read_pod(plain, pos, e.first_seen_ms)) return false;
+        if (!read_pod(plain, pos, e.last_seen_ms)) return false;
+        if (e.code.empty() || !is_learnable_cjk(e.word) || e.count == 0) continue;
+        entries.push_back(std::move(e));
+    }
+    return true;
+}
+
+inline std::vector<uint8_t> serialize_entries(const std::vector<Entry>& entries) {
+    struct Encoded {
+        std::string code;
+        std::string word;
+        uint32_t count;
+        uint64_t first_seen_ms;
+        uint64_t last_seen_ms;
+    };
+    std::vector<Encoded> valid;
+    valid.reserve(std::min(entries.size(), kMaxEntries));
+    for (const auto& e : entries) {
+        if (valid.size() >= kMaxEntries) break;
+        const std::string code_u8 = to_utf8(e.code);
+        const std::string word_u8 = to_utf8(e.word);
+        if (code_u8.empty() || code_u8.size() > kMaxFieldBytes ||
+            word_u8.empty() || word_u8.size() > kMaxFieldBytes ||
+            e.count == 0 || !is_learnable_cjk(e.word)) {
+            continue;
+        }
+        valid.push_back(Encoded{code_u8, word_u8, e.count, e.first_seen_ms, e.last_seen_ms});
+    }
+
+    std::vector<uint8_t> plain;
+    plain.reserve(24 + valid.size() * 40);
+    write_pod(plain, kMagic);
+    write_pod(plain, kVersion);
+    write_pod(plain, static_cast<uint32_t>(valid.size()));
+    const uint64_t reserved = 0;
+    write_pod(plain, reserved);
+
+    for (const auto& e : valid) {
+        write_pod(plain, static_cast<uint16_t>(e.code.size()));
+        plain.insert(plain.end(), e.code.begin(), e.code.end());
+        write_pod(plain, static_cast<uint16_t>(e.word.size()));
+        plain.insert(plain.end(), e.word.begin(), e.word.end());
+        write_pod(plain, e.count);
+        write_pod(plain, e.first_seen_ms);
+        write_pod(plain, e.last_seen_ms);
+    }
+    return plain;
+}
+
+inline void load_unlocked(std::vector<Entry>& entries) {
+    entries.clear();
+    const auto path = store_path();
+    if (path.empty()) return;
+    std::vector<uint8_t> cipher;
+    if (!read_file_bytes(path, cipher)) return;
+    std::vector<uint8_t> plain;
+    if (!dpapi_unprotect(cipher, plain)) return;
+    parse_entries(plain, entries);
+    if (!plain.empty()) SecureZeroMemory(plain.data(), plain.size());
+}
+
+inline bool save_unlocked(const std::vector<Entry>& entries) {
+    const auto dir = store_dir();
+    const auto path = store_path();
+    if (dir.empty() || path.empty()) return false;
+    std::vector<uint8_t> plain = serialize_entries(entries);
+    std::vector<uint8_t> cipher;
+    const bool enc_ok = dpapi_protect(plain, cipher);
+    if (!plain.empty()) SecureZeroMemory(plain.data(), plain.size());
+    if (!enc_ok) return false;
+    return write_file_atomic(dir, path, cipher);
+}
+
+}  // namespace detail
+
+inline Summary load_summary() {
+    Summary out{};
+    detail::ScopedMutex lock;
+    if (!lock.locked) return out;
+    detail::load_unlocked(out.entries);
+
+    std::sort(out.entries.begin(), out.entries.end(), [](const Entry& a, const Entry& b) {
+        if (a.last_seen_ms != b.last_seen_ms) return a.last_seen_ms > b.last_seen_ms;
+        return a.count > b.count;
+    });
+
+    uint64_t pct_sum = 0;
+    for (const auto& e : out.entries) {
+        out.total_commits += e.count;
+        const int tier = static_cast<int>(mastery_of(e.count));
+        if (tier >= 0 && tier < 4) out.tier_counts[tier]++;
+        pct_sum += static_cast<uint64_t>(mastery_percent(e.count));
+    }
+    if (!out.entries.empty()) {
+        out.avg_mastery_percent = static_cast<int>((pct_sum + out.entries.size() / 2) / out.entries.size());
+    }
+    return out;
+}
+
+inline bool record_word(const std::wstring& raw_code, const std::wstring& word) {
+    const std::wstring code = compact_code(raw_code);
+    if (code.empty() || code.size() > kMaxFieldBytes || !is_learnable_cjk(word)) return false;
+
+    detail::ScopedMutex lock;
+    if (!lock.locked) return false;
+
+    std::vector<Entry> entries;
+    detail::load_unlocked(entries);
+
+    const uint64_t now = now_epoch_ms();
+    bool found = false;
+    for (auto& e : entries) {
+        if (e.code == code && e.word == word) {
+            if (e.count < UINT32_MAX) ++e.count;
+            e.last_seen_ms = now;
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        if (entries.size() >= kMaxEntries) {
+            // Evict least-recently-used low-frequency entry to stay within kMaxEntries.
+            auto victim = std::min_element(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
+                if (a.count != b.count) return a.count < b.count;
+                return a.last_seen_ms < b.last_seen_ms;
+            });
+            if (victim != entries.end()) entries.erase(victim);
+        }
+        Entry e{};
+        e.code = code;
+        e.word = word;
+        e.count = 1;
+        e.first_seen_ms = now;
+        e.last_seen_ms = now;
+        entries.push_back(std::move(e));
+    }
+    return detail::save_unlocked(entries);
+}
+
+inline bool clear_all() {
+    detail::ScopedMutex lock;
+    if (!lock.locked) return false;
+    const auto path = detail::store_path();
+    if (path.empty()) return true;
+    if (!DeleteFileW(path.c_str())) {
+        const DWORD err = GetLastError();
+        if (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND) return false;
+    }
+    return true;
+}
+
+}  // namespace lexora_learning

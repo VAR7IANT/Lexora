@@ -1,5 +1,6 @@
 #include "common.h"
 #include "candidate_window.h"
+#include "learning_log.h"
 
 #include <algorithm>
 #include <atomic>
@@ -28,11 +29,11 @@ constexpr UINT kFirstId = 1000;
 constexpr wchar_t kAppTitle[] = L"Lexora 设置";
 constexpr wchar_t kVersion[] = L"0.1.0-alpha.1";
 
-enum Page : int { kLook, kInput, kPrivacy, kSync, kAbout, kPageCount };
-const wchar_t* const kPageNames[kPageCount] = {L"外观", L"输入", L"隐私与学习", L"词库与同步", L"关于"};
+enum Page : int { kLook, kInput, kPrivacy, kLearning, kSync, kAbout, kPageCount };
+const wchar_t* const kPageNames[kPageCount] = {L"外观", L"输入", L"隐私与学习", L"学习进度", L"词库与同步", L"关于"};
 
 enum class Kind { Nav, Segment, Toggle, Push, Danger };
-enum class Action { None, Clear };
+enum class Action { None, Clear, RefreshLog };
 
 struct Control {
     HWND hwnd = nullptr;
@@ -52,7 +53,7 @@ struct Control {
     RECT applied_rc{};
 };
 
-enum class RowKind { Setting, Preview, Banner, Tags, Keys };
+enum class RowKind { Setting, Preview, Banner, Tags, Keys, LearnOverview, LearnLog };
 
 struct Row {
     int page = 0;
@@ -130,6 +131,7 @@ struct Ui {
     int scroll = 0;          // content scroll offset in pixels
     bool in_layout = false;
     bool show_focus = false;  // only show keyboard focus ring on Tab / arrow navigation
+    lexora_learning::Summary learning;
     lexora_ui::CandidateWindow preview;
 };
 
@@ -344,7 +346,7 @@ void build_model(Ui& ui) {
 
     // 隐私与学习
     add_row(ui, kPrivacy, RowKind::Banner, L"你输入的内容不会离开这台电脑",
-            L"输入法核心不含任何联网代码。词频只存在当前输入法会话的内存里，不写入磁盘。");
+            L"输入法核心不含任何联网代码。开启学习后，词频与学习日志仅以 Windows DPAPI 加密保存在本机，随时可一键清空。");
     r = add_row(ui, kPrivacy, RowKind::Setting, L"隐私模式", L"暂停词频学习和个性化排序，候选窗显示盾牌标记");
     add_toggle(ui, r, L"Private");
     r = add_row(ui, kPrivacy, RowKind::Setting, L"允许学习词频", L"默认关闭；只在标记为普通文本的输入框里学习");
@@ -353,8 +355,15 @@ void build_model(Ui& ui) {
                 L"按应用标记的输入类型识别。搜索框、聊天框和私密输入框可以打中文，但不学习。");
     static const wchar_t* const kTags[] = {L"密码", L"PIN", L"数字", L"网址", L"邮箱", L"电话"};
     for (const wchar_t* tag : kTags) ui.rows[r].items.emplace_back(tag);
-    r = add_row(ui, kPrivacy, RowKind::Setting, L"清除学习数据", L"清空已记录的词频，正在用的应用下一次按键时清空");
+    r = add_row(ui, kPrivacy, RowKind::Setting, L"清除学习数据", L"清空本机加密学习日志与已记录词频，无法撤销");
     add_push(ui, r, L"清除…", Kind::Danger, Action::Clear, true);
+
+    // 学习进度与学习日志
+    add_row(ui, kLearning, RowKind::LearnOverview, L"学习概览", L"仅在普通文本输入框且开启学习时，按 Windows DPAPI 加密记录");
+    r = add_row(ui, kLearning, RowKind::Setting, L"学习日志", L"按最近学习时间排序，展示已学词条与了解程度");
+    add_push(ui, r, L"刷新", Kind::Push, Action::RefreshLog, true);
+    add_push(ui, r, L"清空…", Kind::Danger, Action::Clear, true);
+    add_row(ui, kLearning, RowKind::LearnLog, L"最近学到的词条");
 
     // 词库与同步: shown honestly as not wired up yet.
     r = add_row(ui, kSync, RowKind::Banner, L"桌面 Alpha 还没接上这一页",
@@ -444,6 +453,8 @@ void make_fonts(Ui& ui) {
 constexpr int kNavWidth = 232;
 constexpr int kClientWidth = 940;
 
+constexpr size_t kMaxVisibleLogRows = 50;
+
 void compute_layout(Ui& ui) {
     const UINT d = ui.dpi;
     const auto s = [d](int v) { return spx(v, d); };
@@ -466,13 +477,23 @@ void compute_layout(Ui& ui) {
     for (int p = 0; p < kPageCount; ++p) {
         const int offset = p == ui.page ? ui.scroll : 0;  // only the open page scrolls
         int y = s(12) + s(48) - offset;  // page title above
+        int capped_y = y;
         for (auto& row : ui.rows) {
             if (row.page != p) continue;
             int h = s(56);
+            int capped_h = h;
             switch (row.kind) {
-                case RowKind::Preview: h = s(196); break;
-                case RowKind::Banner: h = s(row.warn ? 68 : 80); break;
-                case RowKind::Tags: h = s(100); break;
+                case RowKind::Preview: h = capped_h = s(196); break;
+                case RowKind::Banner: h = capped_h = s(row.warn ? 68 : 80); break;
+                case RowKind::Tags: h = capped_h = s(100); break;
+                case RowKind::LearnOverview: h = capped_h = s(138); break;
+                case RowKind::LearnLog: {
+                    const size_t shown = std::min(ui.learning.entries.size(), kMaxVisibleLogRows);
+                    h = shown == 0 ? s(112) : static_cast<int>(shown) * s(54) + s(12);
+                    const size_t fit_rows = std::min<size_t>(shown, 5);
+                    capped_h = fit_rows == 0 ? s(112) : static_cast<int>(fit_rows) * s(54) + s(12);
+                    break;
+                }
                 case RowKind::Setting:
                 case RowKind::Keys: break;
             }
@@ -491,14 +512,17 @@ void compute_layout(Ui& ui) {
                 cx -= w + (segment ? 0 : s(8));
             }
             y += h + s(8);
+            capped_y += capped_h + s(8);
         }
         if (p == ui.status_page) {
             ui.status_rc = {x0 + s(4), y, x1, y + s(24)};
             y += s(32);
+            capped_y += s(32);
         }
         const int bottom = y + offset + s(12);
+        const int capped_bottom = capped_y + offset + s(12);
         if (p == ui.page) ui.page_height = bottom;
-        tallest = std::max(tallest, bottom);
+        tallest = std::max(tallest, capped_bottom);
     }
     ui.content_height = tallest;
 }
@@ -827,6 +851,8 @@ void paint(Ui& ui, HDC target) {
             case RowKind::Setting:
             case RowKind::Tags:
             case RowKind::Keys:
+            case RowKind::LearnOverview:
+            case RowKind::LearnLog:
                 cv.card(row->rc, r8, c.card_border, c.card);
                 break;
         }
@@ -864,8 +890,30 @@ void paint(Ui& ui, HDC target) {
         sy += s(22);
     }
 
-    // Tag chips and key caps: shapes now, text in the text pass.
+    const auto mastery_colors = [&c](lexora_learning::Mastery m, COLORREF& bg, COLORREF& border,
+                                     COLORREF& fg, COLORREF& bar) {
+        switch (m) {
+            case lexora_learning::Mastery::Mastered:
+                bg = c.ok_bg; border = c.ok_border; fg = c.ok_icon; bar = c.dot_on;
+                break;
+            case lexora_learning::Mastery::Frequent:
+                bg = c.dark ? RGB(29, 64, 82) : RGB(222, 236, 250);
+                border = c.dark ? RGB(45, 96, 122) : RGB(186, 214, 245);
+                fg = c.accent; bar = c.accent;
+                break;
+            case lexora_learning::Mastery::Familiar:
+                bg = c.chip_bg; border = c.chip_border; fg = c.text; bar = c.accent;
+                break;
+            case lexora_learning::Mastery::Beginner:
+            default:
+                bg = c.seg_track; border = c.seg_border; fg = c.sub; bar = c.dot_off;
+                break;
+        }
+    };
+
+    // Tag chips, key caps, and learning progress shapes (text drawn in the text pass).
     std::vector<Label> labels;
+    const uint64_t now_ms = lexora_learning::now_epoch_ms();
     for (const Row* row : visible) {
         if (row->kind == RowKind::Tags) {
             int x = static_cast<int>(row->rc.left) + s(18);
@@ -888,6 +936,92 @@ void paint(Ui& ui, HDC target) {
                 cv.card(cap, static_cast<float>(s(5)), c.button_border, c.button_bg);
                 labels.push_back(Label{ui.keycap, c.text, *it, cap});
                 x = static_cast<int>(cap.left) - s(6);
+            }
+        } else if (row->kind == RowKind::LearnOverview) {
+            const int lx = static_cast<int>(row->rc.left) + s(18);
+            const int rx = static_cast<int>(row->rc.right) - s(18);
+            // Overall mastery progress bar
+            const int bar_y = static_cast<int>(row->rc.top) + s(68);
+            const int bar_h = s(8);
+            const RECT track{lx, bar_y, rx, bar_y + bar_h};
+            const float br = static_cast<float>(bar_h) * 0.5f;
+            cv.fill(track, br, c.seg_track);
+            const int pct = std::clamp(ui.learning.avg_mastery_percent, 0, 100);
+            if (pct > 0) {
+                const int fw = std::max(bar_h, MulDiv(rx - lx, pct, 100));
+                cv.fill(RECT{lx, bar_y, std::min(rx, lx + fw), bar_y + bar_h}, br,
+                        pct >= 80 ? c.dot_on : c.accent);
+            }
+            // Four tier summary pills
+            static const lexora_learning::Mastery kTiers[4] = {
+                lexora_learning::Mastery::Beginner,
+                lexora_learning::Mastery::Familiar,
+                lexora_learning::Mastery::Frequent,
+                lexora_learning::Mastery::Mastered,
+            };
+            int px = lx;
+            const int py = static_cast<int>(row->rc.bottom) - s(16) - s(26);
+            for (int t = 0; t < 4; ++t) {
+                COLORREF bg{}, bdr{}, fg{}, dot{};
+                mastery_colors(kTiers[t], bg, bdr, fg, dot);
+                const std::wstring text = std::wstring(lexora_learning::mastery_label(kTiers[t])) + L" " +
+                                          std::to_wstring(ui.learning.tier_counts[t]);
+                const SIZE sz = measure_text(dc, ui.caption, text);
+                const int pw = s(22) + static_cast<int>(sz.cx) + s(12);
+                const RECT pill{px, py, px + pw, py + s(26)};
+                cv.card(pill, static_cast<float>(s(13)), bdr, bg);
+                const RECT dot_rc{px + s(10), py + s(9), px + s(18), py + s(17)};
+                cv.fill(dot_rc, static_cast<float>(s(4)), dot);
+                labels.push_back(Label{ui.caption, fg, text, RECT{px + s(20), py, pill.right - s(6), pill.bottom}});
+                px = static_cast<int>(pill.right) + s(8);
+            }
+        } else if (row->kind == RowKind::LearnLog && !ui.learning.entries.empty()) {
+            const size_t shown = std::min(ui.learning.entries.size(), kMaxVisibleLogRows);
+            const int lx = static_cast<int>(row->rc.left) + s(18);
+            const int rx = static_cast<int>(row->rc.right) - s(18);
+            const int item_h = s(54);
+            for (size_t i = 0; i < shown; ++i) {
+                const auto& entry = ui.learning.entries[i];
+                const int iy = static_cast<int>(row->rc.top) + s(6) + static_cast<int>(i) * item_h;
+                if (i > 0) {
+                    cv.fill(RECT{lx, iy, rx, iy + 1}, 0.0f, c.card_border);
+                }
+                // Pinyin chip next to the learned word
+                const SIZE word_sz = measure_text(dc, ui.body_bold, entry.word);
+                const SIZE code_sz = measure_text(dc, ui.caption, entry.code);
+                const int cx0 = lx + static_cast<int>(word_sz.cx) + s(10);
+                const int ch = s(20);
+                const int cy0 = iy + s(8);
+                const RECT code_chip{cx0, cy0, cx0 + static_cast<int>(code_sz.cx) + s(12), cy0 + ch};
+                cv.card(code_chip, static_cast<float>(s(4)), c.chip_border, c.chip_bg);
+                labels.push_back(Label{ui.caption, c.chip_text, entry.code, code_chip});
+
+                // Right side: percentage, progress bar, mastery pill
+                const auto level = lexora_learning::mastery_of(entry.count);
+                const int pct = lexora_learning::mastery_percent(entry.count);
+                COLORREF bg{}, bdr{}, fg{}, bar{};
+                mastery_colors(level, bg, bdr, fg, bar);
+
+                const int pct_w = s(38);
+                const int bar_w = s(88);
+                const int bar_h = s(6);
+                const int bar_r_x = rx - pct_w - s(8);
+                const int bar_l_x = bar_r_x - bar_w;
+                const int bar_y = iy + (item_h - bar_h) / 2;
+                const float br = static_cast<float>(bar_h) * 0.5f;
+                cv.fill(RECT{bar_l_x, bar_y, bar_r_x, bar_y + bar_h}, br, c.seg_track);
+                const int fill_w = std::max(bar_h, MulDiv(bar_w, pct, 100));
+                cv.fill(RECT{bar_l_x, bar_y, std::min(bar_r_x, bar_l_x + fill_w), bar_y + bar_h}, br, bar);
+
+                const std::wstring mlabel = lexora_learning::mastery_label(level);
+                const SIZE m_sz = measure_text(dc, ui.caption, mlabel);
+                const int mw = static_cast<int>(m_sz.cx) + s(16);
+                const int mh = s(22);
+                const int mx1 = bar_l_x - s(12);
+                const int my0 = iy + (item_h - mh) / 2;
+                const RECT mpill{mx1 - mw, my0, mx1, my0 + mh};
+                cv.card(mpill, static_cast<float>(s(11)), bdr, bg);
+                labels.push_back(Label{ui.caption, fg, mlabel, mpill});
             }
         }
     }
@@ -926,6 +1060,59 @@ void paint(Ui& ui, HDC target) {
                 draw_line_text(dc, ui.body, c.text, row->title, RECT{left, rc.top + s(12), rc.right - s(18), rc.top + s(34)});
                 draw_ellipsis(dc, ui.sub, c.sub, row->sub, RECT{left, rc.top + s(34), rc.right - s(18), rc.top + s(54)});
                 break;
+            case RowKind::LearnOverview: {
+                const int right = static_cast<int>(rc.right) - s(18);
+                const std::wstring stats =
+                    L"已学 " + std::to_wstring(ui.learning.entries.size()) + L" / " +
+                    std::to_wstring(lexora_learning::kMaxEntries) + L" 个词条 · 累计选用 " +
+                    std::to_wstring(ui.learning.total_commits) + L" 次";
+                draw_line_text(dc, ui.heading, c.text, stats, RECT{left, rc.top + s(14), right - s(110), rc.top + s(38)});
+                draw_ellipsis(dc, ui.sub, c.sub, row->sub, RECT{left, rc.top + s(38), right - s(110), rc.top + s(58)});
+                const std::wstring pct_str = std::to_wstring(ui.learning.avg_mastery_percent) + L"%";
+                draw_line_text(dc, ui.title, ui.learning.avg_mastery_percent >= 80 ? c.dot_on : c.accent,
+                               pct_str, RECT{right - s(100), rc.top + s(10), right, rc.top + s(44)}, DT_RIGHT);
+                draw_line_text(dc, ui.caption, c.sub, L"平均了解程度",
+                               RECT{right - s(110), rc.top + s(42), right, rc.top + s(60)}, DT_RIGHT);
+                break;
+            }
+            case RowKind::LearnLog: {
+                const int right = static_cast<int>(rc.right) - s(18);
+                if (ui.learning.entries.empty()) {
+                    const bool priv = read_setting(L"Private") != 0;
+                    const bool learn_on = read_setting(L"Learning") != 0;
+                    const std::wstring empty_title =
+                        priv ? L"隐私模式已开启，已暂停记录学习日志"
+                             : (learn_on ? L"还没有学习记录" : L"词频学习当前已关闭");
+                    const std::wstring empty_sub =
+                        priv ? L"关闭隐私模式后，在普通文本输入框中选词上屏会自动记录词条与了解程度。"
+                             : (learn_on
+                                    ? L"在标记为普通文本的输入框里选词上屏后，这里会展示学到的词条、选用次数与了解程度。"
+                                    : L"请在「隐私与学习」中开启「允许学习词频」；开启后仅在普通文本输入框中加密记录。");
+                    draw_line_text(dc, ui.heading, c.text, empty_title,
+                                   RECT{left, rc.top + s(24), right, rc.top + s(50)}, DT_CENTER);
+                    draw_wrapped(dc, ui.sub, c.sub, empty_sub,
+                                 RECT{left + s(24), rc.top + s(54), right - s(24), rc.bottom - s(14)});
+                } else {
+                    const size_t shown = std::min(ui.learning.entries.size(), kMaxVisibleLogRows);
+                    const int item_h = s(54);
+                    for (size_t i = 0; i < shown; ++i) {
+                        const auto& entry = ui.learning.entries[i];
+                        const int iy = static_cast<int>(rc.top) + s(6) + static_cast<int>(i) * item_h;
+                        const int text_right = right - s(220);
+                        draw_line_text(dc, ui.body_bold, c.text, entry.word,
+                                       RECT{left, iy + s(6), text_right, iy + s(30)});
+                        const std::wstring ago = lexora_learning::format_time_ago(entry.last_seen_ms, now_ms);
+                        std::wstring meta = L"已选用 " + std::to_wstring(entry.count) + L" 次";
+                        if (!ago.empty()) meta += L" · 最近 " + ago;
+                        draw_ellipsis(dc, ui.caption, c.sub, meta,
+                                      RECT{left, iy + s(30), text_right, iy + s(48)});
+                        const std::wstring pct_str = std::to_wstring(lexora_learning::mastery_percent(entry.count)) + L"%";
+                        draw_line_text(dc, ui.caption, c.sub, pct_str,
+                                       RECT{right - s(38), iy, right, iy + item_h}, DT_RIGHT);
+                    }
+                }
+                break;
+            }
             case RowKind::Setting:
             case RowKind::Keys: {
                 int right = static_cast<int>(rc.right) - s(18);
@@ -1059,6 +1246,7 @@ void on_click(Ui& ui, size_t index) {
             if (ui.page != static_cast<int>(ctl.value)) {
                 ui.page = static_cast<int>(ctl.value);
                 ui.scroll = 0;
+                if (ui.page == kLearning) ui.learning = lexora_learning::load_summary();
                 layout(ui);
             }
             break;
@@ -1073,16 +1261,24 @@ void on_click(Ui& ui, size_t index) {
         }
         case Kind::Push:
         case Kind::Danger:
-            if (ctl.action == Action::Clear) {
+            if (ctl.action == Action::RefreshLog) {
+                ui.learning = lexora_learning::load_summary();
+                ui.status = L"已刷新学习进度与学习日志。";
+                ui.status_page = ui.page;
+                layout(ui);
+            } else if (ctl.action == Action::Clear) {
                 const int answer = MessageBoxW(ui.hwnd,
-                                               L"清空已记录的词频？\n正在使用的应用会在下一次按键时清空，无法撤销。",
+                                               L"清空已记录的学习日志和词频？\n本机加密日志会立刻删除，正在使用的应用会在下一次按键时清空内存词频，无法撤销。",
                                                kAppTitle, MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2);
                 if (answer != IDOK) return;
-                if (!save(L"ClearGeneration", read_setting(L"ClearGeneration") + 1)) {
+                const bool cleared_file = lexora_learning::clear_all();
+                const bool cleared_reg = save(L"ClearGeneration", read_setting(L"ClearGeneration") + 1);
+                if (!cleared_file || !cleared_reg) {
                     failed(ui.hwnd);
                     return;
                 }
-                ui.status = L"已请求清除，正在使用的应用会在下一次按键时清空。";
+                ui.learning = lexora_learning::load_summary();
+                ui.status = L"已清空学习日志，并通知正在使用的应用在下一次按键时清空词频。";
                 ui.status_page = ui.page;
                 layout(ui);
             }
@@ -1107,6 +1303,7 @@ LRESULT CALLBACK settings_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
             apply_theme(*ui);
             make_fonts(*ui);
             build_model(*ui);
+            ui->learning = lexora_learning::load_summary();
             create_controls(*ui);
             update_names(*ui);
             SendMessageW(window, WM_CHANGEUISTATE, MAKEWPARAM(UIS_SET, UISF_HIDEFOCUS | UISF_HIDEACCEL), 0);
@@ -1180,8 +1377,12 @@ LRESULT CALLBACK settings_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         case WM_ACTIVATE:
-            // Another copy of this window may have changed a setting; repaint from the registry.
-            if (ui && LOWORD(wp) != WA_INACTIVE) refresh(*ui);
+            // Another copy of this window or an active typing session may have updated settings or learning log.
+            if (ui && LOWORD(wp) != WA_INACTIVE) {
+                ui->learning = lexora_learning::load_summary();
+                layout(*ui);
+                refresh(*ui);
+            }
             break;
         case WM_ERASEBKGND:
             return 1;

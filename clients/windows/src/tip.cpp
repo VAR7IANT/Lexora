@@ -1,6 +1,7 @@
 #include "common.h"
 #include "candidate_window.h"
 #include "langbar.h"
+#include "learning_log.h"
 #include "runtime.h"
 
 #include <initguid.h>
@@ -466,6 +467,8 @@ private:
 
     void hide() {
         has_caret_ = false;
+        raw_code_.clear();
+        segment_selected_ = false;
         popup_.hide();
     }
 
@@ -495,17 +498,23 @@ private:
         if (composition) clear_composition(composition.Get(), ec);
     }
 
-    void commit_for_english_punctuation(ITfContext* context, TfEditCookie ec) {
+    void commit_for_english_punctuation(ITfContext* context, TfEditCookie ec, bool learning) {
         std::wstring committed;
+        int steps = 0;
         for (int step = 0; step < 8; ++step) {
             lexora_state state{};
             if (api_.lexora_event(session_, LEXORA_SPACE, 0, &state) != LEXORA_OK) break;
+            steps = step + 1;
             if (state.flags & LEXORA_HAS_COMMIT) {
                 committed = read_text(api_, session_, LEXORA_COMMIT);
                 break;
             }
             if (!(state.flags & LEXORA_COMPOSING)) break;
         }
+        const bool should_log = learning && !private_ && scope_ == LEXORA_TEXT_FIELD &&
+                                !segment_selected_ && steps == 1 && !raw_code_.empty() &&
+                                lexora_learning::is_learnable_cjk(committed);
+        const std::wstring learned_code = should_log ? raw_code_ : std::wstring{};
         if (!committed.empty() && SUCCEEDED(replace(context, ec, committed))) {
             unadvise_layout();
             auto composition = std::move(composition_);
@@ -513,6 +522,7 @@ private:
             if (composition) composition->EndComposition(ec);
             hide();
             api_.lexora_finish_commit(session_, 1);
+            if (should_log) lexora_learning::record_word(learned_code, committed);
         } else {
             api_.lexora_finish_commit(session_, 0);
             api_.lexora_reset(session_);
@@ -532,14 +542,15 @@ private:
         clear_generation_ = clear;
         scope_ = field;
         private_ = privacy;
+        const bool learning = read_setting(L"Learning") != 0;
         api_.lexora_set_scope(session_, scope_);
         api_.lexora_option(session_, LEXORA_PRIVATE, private_);
-        api_.lexora_option(session_, LEXORA_LEARNING, read_setting(L"Learning") != 0);
+        api_.lexora_option(session_, LEXORA_LEARNING, learning);
         if (!key.kind || field == LEXORA_SENSITIVE) {
             if (composition_) {
                 if (!key.kind && field != LEXORA_SENSITIVE && is_english_punctuation_key(vk)) {
                     // Commit current top candidate, then let host receive pure ASCII English punctuation.
-                    commit_for_english_punctuation(context, ec);
+                    commit_for_english_punctuation(context, ec, learning);
                 } else {
                     api_.lexora_reset(session_);
                     clear_here(ec);
@@ -564,8 +575,21 @@ private:
             }
             return S_OK;
         }
+        if (key.kind == LEXORA_LETTER) {
+            if (key.value >= 'a' && key.value <= 'z' && raw_code_.size() < lexora_learning::kMaxFieldBytes) {
+                raw_code_.push_back(static_cast<wchar_t>(key.value));
+            }
+        } else if (key.kind == LEXORA_BACKSPACE) {
+            if (!raw_code_.empty()) raw_code_.pop_back();
+            segment_selected_ = false;
+        }
         if (state.flags & LEXORA_HAS_COMMIT) {
             const auto text = read_text(api_, session_, LEXORA_COMMIT);
+            const bool should_log = learning && !private_ && scope_ == LEXORA_TEXT_FIELD &&
+                                    !segment_selected_ &&
+                                    (key.kind == LEXORA_SPACE || key.kind == LEXORA_CHOOSE) &&
+                                    !raw_code_.empty() && lexora_learning::is_learnable_cjk(text);
+            const std::wstring learned_code = should_log ? raw_code_ : std::wstring{};
             const auto hr = text.empty() ? E_FAIL : replace(context, ec, text);
             if (SUCCEEDED(hr)) {
                 unadvise_layout();
@@ -574,12 +598,14 @@ private:
                 if (composition) composition->EndComposition(ec);
                 hide();
                 api_.lexora_finish_commit(session_, 1);
+                if (should_log) lexora_learning::record_word(learned_code, text);
                 *eaten = TRUE;
             } else {
                 api_.lexora_finish_commit(session_, 0);
                 clear_here(ec);
             }
         } else if (state.flags & LEXORA_COMPOSING) {
+            if (key.kind == LEXORA_SPACE || key.kind == LEXORA_CHOOSE) segment_selected_ = true;
             const auto text = read_text(api_, session_, LEXORA_PREEDIT);
             if (text.empty() || FAILED(replace(context, ec, text))) {
                 api_.lexora_reset(session_);
@@ -772,6 +798,8 @@ private:
     bool keys_advised_ = false;
     bool private_ = false;
     bool in_password_ = false;
+    bool segment_selected_ = false;
+    std::wstring raw_code_;
     DWORD clear_generation_ = 0;
 };
 }  // namespace
