@@ -74,6 +74,29 @@ inline bool is_learnable_cjk(const std::wstring& text) {
     return true;
 }
 
+inline bool is_learnable_english(const std::wstring& text) {
+    if (text.size() < 3 || text.size() > 24) return false;
+    for (wchar_t ch : text) {
+        const bool lower = ch >= L'a' && ch <= L'z';
+        const bool upper = ch >= L'A' && ch <= L'Z';
+        if (!lower && !upper) return false;
+    }
+    return true;
+}
+
+inline bool is_learnable_word(const std::wstring& text) {
+    return is_learnable_cjk(text) || is_learnable_english(text);
+}
+
+inline std::wstring normalize_word(const std::wstring& text) {
+    if (!is_learnable_english(text)) return text;
+    std::wstring out = text;
+    for (wchar_t& ch : out) {
+        if (ch >= L'A' && ch <= L'Z') ch = static_cast<wchar_t>(ch - L'A' + L'a');
+    }
+    return out;
+}
+
 inline std::wstring compact_code(const std::wstring& raw) {
     std::wstring out;
     out.reserve(raw.size());
@@ -288,11 +311,11 @@ inline bool parse_entries(const std::vector<uint8_t>& plain, std::vector<Entry>&
 
         Entry e{};
         e.code = from_utf8(code_u8);
-        e.word = from_utf8(word_u8);
+        e.word = normalize_word(from_utf8(word_u8));
         if (!read_pod(plain, pos, e.count)) return false;
         if (!read_pod(plain, pos, e.first_seen_ms)) return false;
         if (!read_pod(plain, pos, e.last_seen_ms)) return false;
-        if (e.code.empty() || !is_learnable_cjk(e.word) || e.count == 0) continue;
+        if (e.code.empty() || !is_learnable_word(e.word) || e.count == 0) continue;
         entries.push_back(std::move(e));
     }
     return true;
@@ -314,7 +337,7 @@ inline std::vector<uint8_t> serialize_entries(const std::vector<Entry>& entries)
         const std::string word_u8 = to_utf8(e.word);
         if (code_u8.empty() || code_u8.size() > kMaxFieldBytes ||
             word_u8.empty() || word_u8.size() > kMaxFieldBytes ||
-            e.count == 0 || !is_learnable_cjk(e.word)) {
+            e.count == 0 || !is_learnable_word(e.word)) {
             continue;
         }
         valid.push_back(Encoded{code_u8, word_u8, e.count, e.first_seen_ms, e.last_seen_ms});
@@ -390,9 +413,11 @@ inline Summary load_summary() {
     return out;
 }
 
-inline bool record_word(const std::wstring& raw_code, const std::wstring& word) {
-    const std::wstring code = compact_code(raw_code);
-    if (code.empty() || code.size() > kMaxFieldBytes || !is_learnable_cjk(word)) return false;
+inline bool record_word(const std::wstring& raw_code, const std::wstring& raw_word) {
+    if (!is_learnable_word(raw_word)) return false;
+    const std::wstring word = normalize_word(raw_word);
+    const std::wstring code = is_learnable_english(word) ? word : compact_code(raw_code);
+    if (code.empty() || code.size() > kMaxFieldBytes) return false;
 
     detail::ScopedMutex lock;
     if (!lock.locked) return false;

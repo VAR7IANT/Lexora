@@ -275,3 +275,25 @@ pub unsafe extern "C" fn lexora_add_word(
         })
     })
 }
+
+/// # Safety
+/// Both input ranges must remain valid and readable until return.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lexora_record_learned(
+    id: u64,
+    code: *const u8,
+    code_len: u32,
+    text: *const u8,
+    text_len: u32,
+    delta: u32,
+) -> i32 {
+    guard(|| {
+        // SAFETY: The caller supplies the readable ranges.
+        let code = unsafe { utf8(code, code_len, 512) }?;
+        let text = unsafe { utf8(text, text_len, 1024) }?;
+        with_session(id, |session| {
+            session.record_learned(code, text, delta).map_err(error)?;
+            Ok(0)
+        })
+    })
+}

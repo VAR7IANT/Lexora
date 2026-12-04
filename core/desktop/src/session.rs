@@ -70,6 +70,7 @@ pub(crate) struct Session {
     pending_learning: Option<(String, String)>,
     manual: HashMap<String, Vec<String>>,
     frequencies: HashMap<String, HashMap<String, u32>>,
+    english_frequencies: HashMap<String, u32>,
     learned_count: usize,
 }
 
@@ -91,6 +92,7 @@ impl Session {
             pending_learning: None,
             manual: HashMap::new(),
             frequencies: HashMap::new(),
+            english_frequencies: HashMap::new(),
             learned_count: 0,
         }
     }
@@ -117,7 +119,50 @@ impl Session {
     pub(crate) fn clear_learning(&mut self) {
         self.reset();
         self.frequencies.clear();
+        self.english_frequencies.clear();
         self.learned_count = 0;
+    }
+
+    pub(crate) fn record_learned(
+        &mut self,
+        code: &str,
+        text: &str,
+        delta: u32,
+    ) -> Result<(), SessionError> {
+        if delta == 0 {
+            return Err(SessionError::BadArgument);
+        }
+        if learnable_english(text) {
+            let word = text.to_ascii_lowercase();
+            if let Some(count) = self.english_frequencies.get_mut(&word) {
+                *count = count.saturating_add(delta);
+            } else if self.learned_count < MAX_LEARNED {
+                self.english_frequencies.insert(word, delta);
+                self.learned_count += 1;
+            }
+            return Ok(());
+        }
+        if learnable(text) {
+            let code = compact(code);
+            if code.is_empty() {
+                return Err(SessionError::BadArgument);
+            }
+            if let Some(count) = self
+                .frequencies
+                .get_mut(&code)
+                .and_then(|words| words.get_mut(text))
+            {
+                *count = count.saturating_add(delta);
+            } else if self.learned_count < MAX_LEARNED {
+                self.frequencies
+                    .entry(code)
+                    .or_default()
+                    .insert(text.to_owned(), delta);
+                self.learned_count += 1;
+            }
+            return Ok(());
+        }
+        Err(SessionError::BadArgument)
     }
 
     pub(crate) fn add_word(&mut self, code: &str, text: &str) -> Result<(), SessionError> {
@@ -188,9 +233,15 @@ impl Session {
                 self.chinese = !self.chinese;
             }
             Key::Enter => {
+                let eligible = self.learning
+                    && self.personalize()
+                    && !self.segment_selected
+                    && learnable_english(&self.raw);
                 let raw = std::mem::take(&mut self.raw);
+                let learn = eligible.then(|| (raw.clone(), raw.clone()));
                 self.reset();
                 self.commit = Some(raw);
+                self.pending_learning = learn;
             }
             Key::Space if self.candidates.is_empty() => {
                 let raw = std::mem::take(&mut self.raw);
@@ -277,7 +328,7 @@ impl Session {
         for word in &english_front {
             if !candidates.iter().any(|c| c.text == *word) {
                 candidates.push(Candidate {
-                    text: (*word).to_owned(),
+                    text: word.clone(),
                     native_index: None,
                 });
             }
@@ -287,8 +338,8 @@ impl Session {
             .enumerate()
             .filter(|(_, c)| {
                 !manual.is_some_and(|words| words.contains(&c.text))
-                    && !english_front.contains(&c.text.as_str())
-                    && !english_after_first.contains(&c.text.as_str())
+                    && !english_front.iter().any(|w| w == &c.text)
+                    && !english_after_first.iter().any(|w| w == &c.text)
             })
             .collect();
         if let Some(counts) = frequencies {
@@ -306,7 +357,7 @@ impl Session {
             for word in &english_after_first {
                 if !candidates.iter().any(|c| c.text == *word) {
                     candidates.push(Candidate {
-                        text: (*word).to_owned(),
+                        text: word.clone(),
                         native_index: None,
                     });
                 }
@@ -322,11 +373,17 @@ impl Session {
         Ok(())
     }
 
-    fn english_suggestions(&self) -> (Vec<&'static str>, Vec<&'static str>) {
+    fn english_suggestions(&self) -> (Vec<String>, Vec<String>) {
         if self.segment_selected || self.raw.len() < 3 || self.raw.contains('\'') {
             return (Vec::new(), Vec::new());
         }
-        let matches = english::suggest(&self.raw, 3);
+        let empty = HashMap::new();
+        let learned = if self.personalize() {
+            &self.english_frequencies
+        } else {
+            &empty
+        };
+        let matches = english::suggest_with_learned(&self.raw, learned, 3);
         if matches.is_empty() {
             return (Vec::new(), Vec::new());
         }
@@ -334,7 +391,7 @@ impl Session {
             // Keep Chinese candidate #1 intact; offer exact/prefix English hints right after it.
             let hints = matches
                 .into_iter()
-                .filter(|&(_, tier)| tier <= 1)
+                .filter(|(_, tier)| *tier <= 1)
                 .take(2)
                 .map(|(w, _)| w)
                 .collect();
@@ -345,7 +402,7 @@ impl Session {
             // 3-letter Chinese initials (e.g. srf/jsj/tsg) remain untouched.
             let exact: Vec<_> = matches
                 .into_iter()
-                .filter(|&(_, tier)| tier == 0)
+                .filter(|(_, tier)| *tier == 0)
                 .map(|(w, _)| w)
                 .collect();
             return (exact, Vec::new());
@@ -357,7 +414,9 @@ impl Session {
 
     fn select(&mut self, index: usize) -> Result<(), EngineError> {
         let chosen = &self.candidates[index];
-        let eligible = self.learning && self.personalize() && learnable(&chosen.text);
+        let eligible = self.learning
+            && self.personalize()
+            && (learnable(&chosen.text) || learnable_english(&chosen.text));
         let result = match chosen.native_index {
             Some(index) => self.engine.select_candidate(index)?,
             None => Some(chosen.text.clone()),
@@ -380,16 +439,7 @@ impl Session {
     pub(crate) fn finish_commit(&mut self, inserted: bool) {
         self.commit = None;
         if let Some((code, text)) = self.pending_learning.take().filter(|_| inserted) {
-            if let Some(count) = self
-                .frequencies
-                .get_mut(&code)
-                .and_then(|words| words.get_mut(&text))
-            {
-                *count = count.saturating_add(1);
-            } else if self.learned_count < MAX_LEARNED {
-                self.frequencies.entry(code).or_default().insert(text, 1);
-                self.learned_count += 1;
-            }
+            let _ = self.record_learned(&code, &text, 1);
         }
     }
 
@@ -423,6 +473,10 @@ fn learnable(text: &str) -> bool {
         && text
             .chars()
             .all(|ch| ('\u{4e00}'..='\u{9fff}').contains(&ch))
+}
+
+fn learnable_english(text: &str) -> bool {
+    (3..=24).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_alphabetic())
 }
 
 pub(crate) enum SessionError {

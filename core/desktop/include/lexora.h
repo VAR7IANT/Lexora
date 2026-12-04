@@ -56,6 +56,10 @@ int32_t lexora_text(uint64_t id, uint32_t kind, uint32_t index,
 int32_t lexora_finish_commit(uint64_t id, uint32_t accepted);
 int32_t lexora_add_word(uint64_t id, const uint8_t *code, uint32_t code_len,
                         const uint8_t *text, uint32_t text_len);
+/* Seed or increment a learned frequency (Chinese 1-4 chars or ASCII English 3-24 letters).
+   Applied only in regular text fields when privacy mode is off. */
+int32_t lexora_record_learned(uint64_t id, const uint8_t *code, uint32_t code_len,
+                              const uint8_t *text, uint32_t text_len, uint32_t delta);
 
 /* All API calls are memory-safe when the caller supplies valid pointers and
    lengths. Calls may run concurrently, but the adapter must serialize a

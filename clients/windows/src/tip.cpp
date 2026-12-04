@@ -65,7 +65,10 @@ Key map_key(WPARAM key) {
         return key == VK_SPACE && !down(VK_SHIFT) ? Key{LEXORA_TOGGLE, 0} : Key{};
     }
     if (down(VK_SHIFT)) return {};
-    if (key >= 'A' && key <= 'Z') return {LEXORA_LETTER, static_cast<uint32_t>(key - 'A' + 'a')};
+    if (key >= 'A' && key <= 'Z') {
+        if ((GetKeyState(VK_CAPITAL) & 1) != 0) return {};
+        return {LEXORA_LETTER, static_cast<uint32_t>(key - 'A' + 'a')};
+    }
     if (key >= '1' && key <= '5') return {LEXORA_CHOOSE, static_cast<uint32_t>(key - '1')};
     switch (key) {
         case VK_OEM_7: return {LEXORA_LETTER, '\''};
@@ -280,6 +283,9 @@ public:
                 return hr;
             }
             add_langbar_button();
+            clear_generation_ = read_setting(L"ClearGeneration");
+            private_ = read_setting(L"Private") != 0;
+            hydrate_learned_if_needed();
             return hr;
         } catch (...) {
             Deactivate();
@@ -287,6 +293,7 @@ public:
         }
     }
     HRESULT STDMETHODCALLTYPE Deactivate() override {
+        confirm_pending_learn();
         cancel_focus();
         if (langbar_items_ && langbar_) langbar_items_->RemoveItem(langbar_.Get());
         langbar_items_.Reset();
@@ -303,13 +310,19 @@ public:
     }
 
     HRESULT STDMETHODCALLTYPE OnSetFocus(BOOL foreground) override {
-        if (!foreground) cancel_focus();
+        if (!foreground) {
+            confirm_pending_learn();
+            cancel_focus();
+        }
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE OnTestKeyDown(ITfContext* context, WPARAM vk, LPARAM, BOOL* eaten) override {
         if (!eaten) return E_POINTER;
         *eaten = FALSE;
         if (!session_ || !context) return S_OK;
+        if (pending_learn_.active && !composition_) {
+            observe_post_commit_key(vk);
+        }
         if (input_disabled(context)) {
             *eaten = composition_ != nullptr;
             return S_OK;
@@ -366,6 +379,7 @@ public:
     HRESULT STDMETHODCALLTYPE OnInitDocumentMgr(ITfDocumentMgr*) override { return S_OK; }
     HRESULT STDMETHODCALLTYPE OnUninitDocumentMgr(ITfDocumentMgr*) override { return S_OK; }
     HRESULT STDMETHODCALLTYPE OnSetFocus(ITfDocumentMgr* focus, ITfDocumentMgr*) override {
+        confirm_pending_learn();
         cancel_focus();
         probe_focus_scope(focus);
         // Pick up a taskbar theme change the next time focus moves.
@@ -498,6 +512,102 @@ private:
         if (composition) clear_composition(composition.Get(), ec);
     }
 
+    void discard_pending_learn() noexcept {
+        pending_learn_ = {};
+    }
+
+    void seed_session_entry(const std::wstring& code, const std::wstring& word, uint32_t delta) noexcept {
+        if (!session_ || !api_.lexora_record_learned || delta == 0) return;
+        const std::string c = to_utf8(code);
+        const std::string w = to_utf8(word);
+        if (c.empty() || w.empty()) return;
+        api_.lexora_record_learned(session_, reinterpret_cast<const uint8_t*>(c.data()),
+                                   static_cast<uint32_t>(c.size()),
+                                   reinterpret_cast<const uint8_t*>(w.data()),
+                                   static_cast<uint32_t>(w.size()), delta);
+    }
+
+    void hydrate_learned_if_needed() noexcept {
+        if (hydrated_ || !session_ || !api_.lexora_record_learned) return;
+        if (read_setting(L"Learning") == 0 || read_setting(L"Private") != 0) return;
+        try {
+            const auto summary = lexora_learning::load_summary();
+            for (const auto& entry : summary.entries) {
+                seed_session_entry(entry.code, entry.word, entry.count);
+            }
+            hydrated_ = true;
+        } catch (...) {}
+    }
+
+    void queue_pending_learn(const std::wstring& code, const std::wstring& word) noexcept {
+        if (!lexora_learning::is_learnable_word(word)) return;
+        const std::wstring norm_word = lexora_learning::normalize_word(word);
+        const std::wstring norm_code =
+            lexora_learning::is_learnable_english(norm_word) ? norm_word : lexora_learning::compact_code(code);
+        if (norm_code.empty()) return;
+        pending_learn_.active = true;
+        pending_learn_.code = norm_code;
+        pending_learn_.word = norm_word;
+        pending_learn_.extra_spaces = 0;
+        pending_learn_.cursor_moved = false;
+        pending_learn_.selected_all = false;
+    }
+
+    void confirm_pending_learn() noexcept {
+        if (!pending_learn_.active) return;
+        auto item = std::move(pending_learn_);
+        pending_learn_ = {};
+        if (item.selected_all) return;
+        if (read_setting(L"Learning") == 0 || read_setting(L"Private") != 0) return;
+        if (read_setting(L"ClearGeneration") != clear_generation_) return;
+        try {
+            seed_session_entry(item.code, item.word, 1);
+            lexora_learning::record_word(item.code, item.word);
+        } catch (...) {}
+    }
+
+    // Watches keystrokes right after a commit: if the user immediately deletes or
+    // undoes the word (Backspace, Delete, Ctrl+Z, Ctrl+X, or Ctrl+A + overwrite),
+    // discard it so typos and wrong picks are never learned.
+    void observe_post_commit_key(WPARAM vk) noexcept {
+        if (!pending_learn_.active || is_modifier_key(vk)) return;
+        const bool ctrl = GetKeyState(VK_CONTROL) < 0;
+        const bool alt = GetKeyState(VK_MENU) < 0;
+        if (pending_learn_.selected_all) {
+            discard_pending_learn();
+            return;
+        }
+        if (vk == VK_BACK) {
+            if (pending_learn_.extra_spaces > 0 && !pending_learn_.cursor_moved) {
+                --pending_learn_.extra_spaces;
+            } else {
+                discard_pending_learn();
+            }
+            return;
+        }
+        if (vk == VK_DELETE || (ctrl && (vk == 'Z' || vk == 'X'))) {
+            discard_pending_learn();
+            return;
+        }
+        if (ctrl && vk == 'A') {
+            pending_learn_.selected_all = true;
+            return;
+        }
+        if (vk == VK_LEFT || vk == VK_HOME) {
+            pending_learn_.cursor_moved = true;
+            return;
+        }
+        if (vk == VK_SPACE && !ctrl && !alt) {
+            if (pending_learn_.extra_spaces < 1 && !pending_learn_.cursor_moved) {
+                ++pending_learn_.extra_spaces;
+            } else {
+                confirm_pending_learn();
+            }
+            return;
+        }
+        confirm_pending_learn();
+    }
+
     void commit_for_english_punctuation(ITfContext* context, TfEditCookie ec, bool learning) {
         std::wstring committed;
         int steps = 0;
@@ -513,7 +623,7 @@ private:
         }
         const bool should_log = learning && !private_ && scope_ == LEXORA_TEXT_FIELD &&
                                 !segment_selected_ && steps == 1 && !raw_code_.empty() &&
-                                lexora_learning::is_learnable_cjk(committed);
+                                lexora_learning::is_learnable_word(committed);
         const std::wstring learned_code = should_log ? raw_code_ : std::wstring{};
         if (!committed.empty() && SUCCEEDED(replace(context, ec, committed))) {
             unadvise_layout();
@@ -521,8 +631,13 @@ private:
             context_.Reset();
             if (composition) composition->EndComposition(ec);
             hide();
-            api_.lexora_finish_commit(session_, 1);
-            if (should_log) lexora_learning::record_word(learned_code, committed);
+            if (should_log && api_.lexora_record_learned) {
+                api_.lexora_finish_commit(session_, 0);
+                queue_pending_learn(learned_code, committed);
+            } else {
+                api_.lexora_finish_commit(session_, 1);
+                if (should_log) lexora_learning::record_word(learned_code, committed);
+            }
         } else {
             api_.lexora_finish_commit(session_, 0);
             api_.lexora_reset(session_);
@@ -537,15 +652,23 @@ private:
         note_password_field(context, ec, password);
         const bool privacy = read_setting(L"Private") != 0;
         const DWORD clear = read_setting(L"ClearGeneration");
-        if (field != scope_ || privacy != private_ || clear != clear_generation_) clear_here(ec);
-        if (clear != clear_generation_) api_.lexora_clear_learning(session_);
+        if (field != scope_ || privacy != private_ || clear != clear_generation_) {
+            if (privacy || clear != clear_generation_) discard_pending_learn();
+            clear_here(ec);
+        }
+        if (clear != clear_generation_) {
+            api_.lexora_clear_learning(session_);
+            hydrated_ = false;
+        }
         clear_generation_ = clear;
         scope_ = field;
         private_ = privacy;
         const bool learning = read_setting(L"Learning") != 0;
+        if (!learning) discard_pending_learn();
         api_.lexora_set_scope(session_, scope_);
         api_.lexora_option(session_, LEXORA_PRIVATE, private_);
         api_.lexora_option(session_, LEXORA_LEARNING, learning);
+        hydrate_learned_if_needed();
         if (!key.kind || field == LEXORA_SENSITIVE) {
             if (composition_) {
                 if (!key.kind && field != LEXORA_SENSITIVE && is_english_punctuation_key(vk)) {
@@ -585,11 +708,14 @@ private:
         }
         if (state.flags & LEXORA_HAS_COMMIT) {
             const auto text = read_text(api_, session_, LEXORA_COMMIT);
+            const bool cjk_pick = (key.kind == LEXORA_SPACE || key.kind == LEXORA_CHOOSE) &&
+                                  !raw_code_.empty() && lexora_learning::is_learnable_cjk(text);
+            const bool eng_pick = (key.kind == LEXORA_ENTER || key.kind == LEXORA_SPACE ||
+                                   key.kind == LEXORA_CHOOSE) &&
+                                  lexora_learning::is_learnable_english(text);
             const bool should_log = learning && !private_ && scope_ == LEXORA_TEXT_FIELD &&
-                                    !segment_selected_ &&
-                                    (key.kind == LEXORA_SPACE || key.kind == LEXORA_CHOOSE) &&
-                                    !raw_code_.empty() && lexora_learning::is_learnable_cjk(text);
-            const std::wstring learned_code = should_log ? raw_code_ : std::wstring{};
+                                    !segment_selected_ && (cjk_pick || eng_pick);
+            const std::wstring learned_code = should_log ? (eng_pick ? text : raw_code_) : std::wstring{};
             const auto hr = text.empty() ? E_FAIL : replace(context, ec, text);
             if (SUCCEEDED(hr)) {
                 unadvise_layout();
@@ -597,8 +723,14 @@ private:
                 context_.Reset();
                 if (composition) composition->EndComposition(ec);
                 hide();
-                api_.lexora_finish_commit(session_, 1);
-                if (should_log) lexora_learning::record_word(learned_code, text);
+                if (should_log && api_.lexora_record_learned) {
+                    // Defer learning until post-commit keys confirm the user didn't delete it.
+                    api_.lexora_finish_commit(session_, 0);
+                    queue_pending_learn(learned_code, text);
+                } else {
+                    api_.lexora_finish_commit(session_, 1);
+                    if (should_log) lexora_learning::record_word(learned_code, text);
+                }
                 *eaten = TRUE;
             } else {
                 api_.lexora_finish_commit(session_, 0);
@@ -796,10 +928,21 @@ private:
     uint64_t session_ = 0;
     uint32_t scope_ = LEXORA_UNKNOWN;
     bool keys_advised_ = false;
+    struct PendingLearn {
+        bool active = false;
+        std::wstring code;
+        std::wstring word;
+        int extra_spaces = 0;
+        bool cursor_moved = false;
+        bool selected_all = false;
+    };
+
     bool private_ = false;
     bool in_password_ = false;
     bool segment_selected_ = false;
+    bool hydrated_ = false;
     std::wstring raw_code_;
+    PendingLearn pending_learn_;
     DWORD clear_generation_ = 0;
 };
 }  // namespace

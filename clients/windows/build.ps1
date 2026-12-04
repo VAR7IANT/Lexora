@@ -101,7 +101,7 @@ try {
 Copy-Item "$PSScriptRoot\README.md" $Payload
 Exec "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" @("/DOutputDir=$Release","/DPayloadDir=$Payload","/DIconFile=$PSScriptRoot\res\lexora.ico","$PSScriptRoot\Lexora.iss")
 
-$Installer = "$Release\Lexora-0.1.0-alpha.1-windows-x64.exe"
+$Installer = "$Release\Lexora-0.1.0-alpha.2-windows-x64.exe"
 if ($Smoke) {
     $Install = "$env:ProgramFiles\Lexora Alpha"
     if (Test-Path -LiteralPath $Install) { throw 'Smoke test requires a fresh runner.' }
