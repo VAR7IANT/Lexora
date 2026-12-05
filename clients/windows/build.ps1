@@ -141,8 +141,17 @@ if (Test-Path -LiteralPath $ManifestPath -PathType Leaf) {
     }
 }
 
+# Short commit for the developer-mode version line (src/version.h); empty without a git checkout.
+$Commit = ''
+try { $Commit = [string](& git -C $Repo rev-parse --short=7 HEAD 2>$null) } catch { $Commit = '' }
+if ($Commit -notmatch '^[0-9a-f]{7,40}$') { $Commit = '' }
+$BuildInclude = "$BuildRoot\include"
+$null = New-Item -ItemType Directory -Force -Path $BuildInclude
+[IO.File]::WriteAllText("$BuildInclude\build_info.h",
+    "#pragma once`r`n#define LEXORA_BUILD_COMMIT_W L`"$Commit`"`r`n", [Text.UTF8Encoding]::new($false))
+
 $Cxx = @('/nologo','/std:c++17','/utf-8','/EHsc','/O2','/MT','/W4','/WX','/DUNICODE','/D_UNICODE',
-         "/I$Repo\core\desktop\include", "/I$PSScriptRoot\src")
+         "/I$Repo\core\desktop\include", "/I$PSScriptRoot\src", "/I$BuildInclude")
 $Library = @('ole32.lib','oleaut32.lib','uuid.lib','advapi32.lib','user32.lib','gdi32.lib')
 Push-Location $BuildRoot
 try {
@@ -156,6 +165,9 @@ try {
     Exec 'cl.exe' ($Cxx + @("$PSScriptRoot\tests\learning_privacy.cpp",
         '/link',"/OUT:$BuildRoot\LexoraLearningPrivacy.exe") + $Library)
     Exec "$BuildRoot\LexoraLearningPrivacy.exe" @("$BuildRoot\learning-test-data")
+    Exec 'cl.exe' ($Cxx + @("$PSScriptRoot\tests\dev_mode.cpp",
+        '/link',"/OUT:$BuildRoot\LexoraDevMode.exe") + $Library)
+    Exec "$BuildRoot\LexoraDevMode.exe" @("$PSScriptRoot\Lexora.iss")
 } finally { Pop-Location }
 Copy-Item "$PSScriptRoot\README.md" $Payload
 Exec $Iscc @("/DOutputDir=$Release","/DPayloadDir=$Payload","/DIconFile=$PSScriptRoot\res\lexora.ico","$PSScriptRoot\Lexora.iss")

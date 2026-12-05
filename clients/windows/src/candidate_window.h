@@ -22,6 +22,7 @@ struct CandidateModel {
     bool key_hint = true;    // footer "Enter 原样上屏 <raw>" when the first candidate is not the raw text
     DWORD theme = 0;         // 0 = follow system, 1 = light, 2 = dark
     int font_percent = 100;  // 90 = small, 100 = standard, 120 = large
+    std::wstring dev_label;  // developer mode: version line at the bottom; empty = hidden
 };
 
 struct Palette {
@@ -341,6 +342,9 @@ public:
         return {layout_.width, layout_.height};
     }
 
+    // Where the developer-mode version line sits in the last layout (empty when hidden).
+    RECT dev_line_rect() const noexcept { return layout_.show_dev ? layout_.dev_rect : RECT{}; }
+
     // Size the preview would take, without drawing.
     SIZE measure_preview(HDC dc, const CandidateModel& model, UINT dpi) {
         if (model.candidates.empty()) return {0, 0};
@@ -408,6 +412,8 @@ private:
         RECT key_rect{};
         RECT hint_text_rect{};
         std::wstring hint_text;
+        bool show_dev = false;
+        RECT dev_rect{};
     };
 
     void release_fonts() noexcept {
@@ -717,7 +723,19 @@ private:
             bottom = row_top + row_h;
         }
 
-        const int content_w = std::max({header_min_w, body_w, hint_w, min_w});
+        // Developer mode: installed version (and build commit) under everything else.
+        int dev_w = 0;
+        if (!model_.dev_label.empty()) {
+            out.show_dev = true;
+            const SIZE dev_sz = measure_text(dc, fonts_.caption, model_.dev_label);
+            const int dev_top = bottom + scale_px(out.show_hint ? 4 : 6, dpi);
+            const int dx = pad + pill_px;
+            out.dev_rect = {dx, dev_top, dx + dev_sz.cx, dev_top + dev_sz.cy};
+            dev_w = pill_px + static_cast<int>(dev_sz.cx) + pill_px;
+            bottom = dev_top + static_cast<int>(dev_sz.cy);
+        }
+
+        const int content_w = std::max({header_min_w, body_w, hint_w, dev_w, min_w});
         out.width = pad * 2 + content_w;
         out.height = bottom + pad;
         if (out.show_hint) out.hint_line.right = out.width - pad - pill_px;
@@ -932,6 +950,10 @@ private:
                            offset_rect(layout_.key_rect, ox, oy), DT_CENTER);
             draw_line_text(mem, fonts_.caption, palette_.muted, layout_.hint_text,
                            offset_rect(layout_.hint_text_rect, ox, oy));
+        }
+        if (layout_.show_dev) {
+            draw_line_text(mem, fonts_.caption, palette_.muted, model_.dev_label,
+                           offset_rect(layout_.dev_rect, ox, oy));
         }
         if (saved) RestoreDC(mem, saved);
         (void)card_h;

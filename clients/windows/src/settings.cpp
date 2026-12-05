@@ -2,6 +2,7 @@
 #include "candidate_window.h"
 #include "learning_log.h"
 #include "updater.h"
+#include "version.h"
 
 #include <algorithm>
 #include <atomic>
@@ -32,7 +33,7 @@ using lexora_ui::to_pixel;
 constexpr UINT kFirstId = 1000;
 constexpr UINT kMsgUpdateState = WM_APP + 1;
 constexpr wchar_t kAppTitle[] = L"Lexora 设置";
-constexpr wchar_t kVersion[] = L"0.1.0-alpha.4";
+constexpr const wchar_t* kVersion = lexora_version::kVersion;
 
 enum Page : int { kLook, kInput, kPrivacy, kLearning, kSync, kAbout, kPageCount };
 const wchar_t* const kPageNames[kPageCount] = {L"外观", L"输入", L"隐私与学习", L"学习进度", L"词库与同步", L"关于"};
@@ -422,6 +423,8 @@ void build_model(Ui& ui) {
     ui.check_btn = ui.controls.size() - 1;
     add_push(ui, ui.update_row, L"下载并安装", Kind::Push, Action::InstallUpdate, false);
     ui.install_btn = ui.controls.size() - 1;
+    r = add_row(ui, kAbout, RowKind::Setting, L"开发者模式", L"打字时在候选窗底部显示当前版本，方便确认装的是哪一版");
+    add_toggle(ui, r, lexora_version::kDevModeSetting);
     add_row(ui, kAbout, RowKind::Setting, L"离线运行", L"输入法核心不含联网代码；仅在手动点击检查更新时访问 GitHub Release");
     add_row(ui, kAbout, RowKind::Setting, L"设置保存位置", L"当前用户注册表 HKCU\\Software\\Lexora\\Alpha");
 }
@@ -820,6 +823,7 @@ lexora_ui::CandidateModel preview_model() {
     m.font_percent = font_percent(read_setting(L"FontScale"));
     m.key_hint = read_setting(L"KeyHintOff") == 0;
     m.is_private = read_setting(L"Private") != 0;
+    if (read_setting(lexora_version::kDevModeSetting)) m.dev_label = lexora_version::dev_label();
     m.preedit = L"ni hao";
     m.has_next = true;
     if (m.vertical) {

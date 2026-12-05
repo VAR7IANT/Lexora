@@ -4,6 +4,7 @@
 #include "learning_log.h"
 #include "pending_learning.h"
 #include "runtime.h"
+#include "version.h"
 
 #include <initguid.h>
 #include <inputscope.h>
@@ -976,6 +977,7 @@ private:
             case 2: model.font_percent = 120; break;
             default: model.font_percent = 100; break;
         }
+        if (read_setting(lexora_version::kDevModeSetting)) model.dev_label = lexora_version::dev_label();
         model.candidates.reserve(state.candidate_count);
         for (uint32_t i = 0; i < state.candidate_count; ++i) {
             model.candidates.push_back(read_text(api_, session_, LEXORA_CANDIDATE, i));
