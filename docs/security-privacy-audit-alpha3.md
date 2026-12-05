@@ -32,7 +32,7 @@
 | 4 | **模型完整性校验与防篡改** | `model.rs` + `c_abi.rs` + `runtime.h` | ✅ 通过 | Rust 核心与 C ABI 均强制 64 位十六进制 SHA-256 校验；Windows 客户端从 `models\lexora-context-lm.sha256` 读取哈希后调用 `lexora_load_model`，任何缺失或篡改静默回退至传统/原生 Rime，绝不崩溃。 |
 | 5 | **恶意/畸形模型二进制防护** | `model.rs` 对抗性单元测试 | ✅ 通过 | 纯 Rust `#![forbid(unsafe_code)]` 固定算子 `LXMD v1` 解析器，无 pickle/脚本执行；OOM 分配炸弹、截断文件、非有限浮点、维度失配、错误魔数全部安全拒绝。 |
 | 6 | **加密 SQLite 存储与损坏/并发保护** | `core/storage/tests/encrypted.rs`（11/11 通过） | ✅ 通过 | `XChaChaCodec`（XChaCha20-Poly1305）隐藏磁盘明文；4 线程并发 WAL 写入零丢失；损坏数据库头/记录被明确检测且**绝不静默覆盖原始文件**；清除学习词条写入墓碑并保留手动自定义词。 |
-| 7 | **Windows DPAPI 学习日志保护** | `clients/windows/test-privacy.ps1`（MSVC `/W4 /WX`） | ✅ 通过 | 实测 `PASS learning privacy`：仅记录常见白名单中文词条，拒绝账号/标识符/口令类字符串，经 Windows DPAPI 加密保护。 |
+| 7 | **Windows DPAPI 学习日志保护** | `clients/windows/test-privacy.ps1`（MSVC `/W4 /WX`） | ✅ 通过 | 实测 `PASS learning privacy`：普通文本域内按确认后的编辑学习中文和 3–24 位小写英文词（含自定义词），排除邮箱/带数字标识符/混合大小写串；隐私模式暂停学习，经 Windows DPAPI 加密保护。小写字母形态本身不能区分普通词和秘密。 |
 | 8 | **Windows DLL 加载路径与劫持防护** | 全量 `clients/windows/` `LoadLibrary` 静态审计 | ✅ 通过 | 全部 9 处 `LoadLibraryExW` 调用均严格限定：`dwmapi.dll`/`shcore.dll`/`crypt32.dll`/`winhttp.dll`/`bcrypt.dll`/`shell32.dll`/`uxtheme.dll` 使用 `LOAD_LIBRARY_SEARCH_SYSTEM32`；`lexora_desktop.dll` 使用完整安装目录绝对路径与安全目录标志，**0 DLL 劫持路径**。 |
 | 9 | **核心零网络外联与依赖审计** | 静态符号扫描 + `Cargo.lock` 对比 | ✅ 通过 | `core/`（除显式同步库 `core/sync`）零 HTTP/TCP/UDP/Socket 依赖；相较 `origin/main` **未引入任何新的外部第三方 crate**（`Cargo.lock` 仅含 `lexora-intelligence` 工作区成员声明）。 |
 | 10 | **敏感凭据与密钥扫描** | 全仓库 Git 跟踪文件正则扫描 | ✅ 通过 | `ghp_` / `hf_` / `sk-` / `AKIA` / `PRIVATE KEY` 全部 **0 命中**；Colab 凭据仅存于系统凭据管理器，从未进入仓库、脚本或日志。 |

@@ -78,15 +78,12 @@ inline bool is_learnable_cjk(const std::wstring& text) {
 
 inline bool is_learnable_english(const std::wstring& text) {
     if (text.size() < 3 || text.size() > 24) return false;
-    std::string ascii;
     for (wchar_t ch : text) {
         if (ch < L'a' || ch > L'z') return false;
-        ascii.push_back(static_cast<char>(ch));
     }
-    static constexpr std::string_view words[] = {
-#include "learning_words.inc"
-    };
-    return std::binary_search(std::begin(words), std::end(words), std::string_view(ascii));
+    // Match Rust shape validation, including custom words absent from the lexicon.
+    // Scope, edit confirmation and word boundaries are enforced by the TSF host.
+    return true;
 }
 
 inline bool is_learnable_word(const std::wstring& text) {

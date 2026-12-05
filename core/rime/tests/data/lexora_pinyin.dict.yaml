@@ -12,3 +12,7 @@ columns: [text, code, weight]
 世	shi	100
 界	jie	100
 世界	shi jie	300
+肯	ken	100
+啃	ken	20
+定	ding	100
+肯定	ken ding	300

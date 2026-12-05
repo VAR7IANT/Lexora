@@ -32,7 +32,7 @@ using lexora_ui::to_pixel;
 constexpr UINT kFirstId = 1000;
 constexpr UINT kMsgUpdateState = WM_APP + 1;
 constexpr wchar_t kAppTitle[] = L"Lexora 设置";
-constexpr wchar_t kVersion[] = L"0.1.0-alpha.3";
+constexpr wchar_t kVersion[] = L"0.1.0-alpha.4";
 
 enum Page : int { kLook, kInput, kPrivacy, kLearning, kSync, kAbout, kPageCount };
 const wchar_t* const kPageNames[kPageCount] = {L"外观", L"输入", L"隐私与学习", L"学习进度", L"词库与同步", L"关于"};
@@ -396,7 +396,7 @@ void build_model(Ui& ui) {
 
     // 学习进度与学习日志
     add_row(ui, kLearning, RowKind::LearnOverview, L"学习概览",
-            L"支持中英文常用词（如 nodeseek），自动忽略输入后立刻删除的误打词 · DPAPI 加密");
+            L"支持中文和自定义英文词（如 nodeseek），自动忽略输入后立刻删除的误打词 · DPAPI 加密");
     r = add_row(ui, kLearning, RowKind::Setting, L"学习日志", L"按最近学习时间排序，展示已学词条与了解程度");
     add_push(ui, r, L"刷新", Kind::Push, Action::RefreshLog, true);
     add_push(ui, r, L"清空…", Kind::Danger, Action::Clear, true);
