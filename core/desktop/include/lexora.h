@@ -26,6 +26,8 @@ enum {
     LEXORA_TOGGLE = 9
 };
 enum { LEXORA_PREEDIT = 1, LEXORA_CANDIDATE = 2, LEXORA_COMMIT = 3, LEXORA_PREDICTION = 4 };
+/* Native input edit ceiling; persistent learning has its separate 64-byte cap. */
+#define LEXORA_MAX_RAW_CODE_BYTES 128u
 enum {
     LEXORA_HANDLED = 1, LEXORA_COMPOSING = 2, LEXORA_HAS_COMMIT = 4,
     LEXORA_CHINESE = 8, LEXORA_IN_PRIVATE = 16, LEXORA_LEARNING_ENABLED = 32
@@ -61,10 +63,27 @@ int32_t lexora_text(uint64_t id, uint32_t kind, uint32_t index,
 int32_t lexora_finish_commit(uint64_t id, uint32_t accepted);
 int32_t lexora_add_word(uint64_t id, const uint8_t *code, uint32_t code_len,
                         const uint8_t *text, uint32_t text_len);
-/* Seed or increment a learned frequency (Chinese 1-4 chars or ASCII English 3-24 letters).
+/* Seed or increment a learned frequency (Chinese Han phrases or ASCII English 3-24 letters).
    Applied only in regular text fields when privacy mode is off. */
 int32_t lexora_record_learned(uint64_t id, const uint8_t *code, uint32_t code_len,
                               const uint8_t *text, uint32_t text_len, uint32_t delta);
+/* Optional ABI v1 extensions. Only the adapter's encrypted local store provides
+   these absolute totals. Count 0 removes the key. last_seen_ms is UTC Unix time
+   in ms; 0 means unknown.
+   The adapter serializes a full snapshot replacement and subsequent upserts. */
+int32_t lexora_record_learned_v2(uint64_t id, const uint8_t *code, uint32_t code_len,
+                                 const uint8_t *text, uint32_t text_len,
+                                 uint32_t count, uint64_t last_seen_ms, uint32_t corrections);
+int32_t lexora_replace_learning_snapshot(uint64_t id);
+/* One revocable, session-only insertion; correction is 0 or 1.
+   The adapter must cancel on undo, deletion, or failed confirmation. */
+int32_t lexora_preview_learned(uint64_t id, const uint8_t *code, uint32_t code_len,
+                               const uint8_t *text, uint32_t text_len, uint32_t correction);
+int32_t lexora_cancel_learning_preview(uint64_t id);
+/* Uses lexora_text's output convention. Score metadata only, no user text;
+   never exposes diagnostics from private or sensitive fields. */
+int32_t lexora_candidate_diagnostic(uint64_t id, uint32_t index,
+                                    uint8_t *out, uint32_t capacity, uint32_t *length);
 /* Load an offline LXMD v1 model with mandatory 64-hex SHA-256 verification.
    Null/empty/mismatched hashes are rejected; failures leave native Rime intact. */
 int32_t lexora_load_model(uint64_t id, const uint8_t *path, uint32_t path_len,

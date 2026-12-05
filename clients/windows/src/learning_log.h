@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
+#include <utility>
 #include <string>
 #include <string_view>
 #include <optional>
@@ -14,10 +16,14 @@
 namespace lexora_learning {
 
 constexpr uint32_t kMagic = 0x474C584Cu;  // "LXLG"
-constexpr uint32_t kVersion = 1;
-constexpr size_t kMaxEntries = 2048;
+constexpr uint32_t kLegacyVersion = 1;
+constexpr uint32_t kVersion = 2;
+constexpr size_t kLegacyMaxEntries = 2048;
+constexpr size_t kMaxEntries = 4096;
+constexpr size_t kMaxCjkChars = 16;
+constexpr size_t kMaxEnglishChars = 24;
 constexpr size_t kMaxFieldBytes = 64;
-constexpr size_t kMaxBlobBytes = 512 * 1024;
+constexpr size_t kMaxBlobBytes = 1024 * 1024;
 
 enum class Mastery : int {
     Beginner = 0,     // 1 time: 初识
@@ -32,13 +38,38 @@ struct Entry {
     uint32_t count = 0;
     uint64_t first_seen_ms = 0;
     uint64_t last_seen_ms = 0;
+    uint32_t corrections = 0;
 };
+
+struct StoreRevision {
+    DWORD volume = 0;
+    uint64_t file_index = 0;
+    uint64_t last_write = 0;
+    uint64_t size = 0;
+    bool exists = false;
+
+    bool operator==(const StoreRevision& rhs) const {
+        return exists == rhs.exists && volume == rhs.volume && file_index == rhs.file_index &&
+               last_write == rhs.last_write && size == rhs.size;
+    }
+    bool operator!=(const StoreRevision& rhs) const { return !(*this == rhs); }
+};
+
+struct RecordResult {
+    Entry entry;
+    StoreRevision previous;
+    std::optional<StoreRevision> revision;
+    bool evicted = false;
+};
+
+enum class SnapshotResult { Unchanged, Changed, Unavailable, Corrupt };
 
 struct Summary {
     std::vector<Entry> entries;  // sorted by last_seen_ms desc
     uint64_t total_commits = 0;
     uint32_t tier_counts[4]{0, 0, 0, 0};
     int avg_mastery_percent = 0;
+    bool storage_available = false;  // A missing file is a valid empty store.
 };
 
 inline Mastery mastery_of(uint32_t count) {
@@ -69,7 +100,7 @@ inline int mastery_percent(uint32_t count) {
 }
 
 inline bool is_learnable_cjk(const std::wstring& text) {
-    if (text.empty() || text.size() > 4) return false;
+    if (text.empty() || text.size() > kMaxCjkChars) return false;
     for (wchar_t ch : text) {
         if (ch < 0x4E00 || ch > 0x9FFF) return false;
     }
@@ -77,7 +108,7 @@ inline bool is_learnable_cjk(const std::wstring& text) {
 }
 
 inline bool is_learnable_english(const std::wstring& text) {
-    if (text.size() < 3 || text.size() > 24) return false;
+    if (text.size() < 3 || text.size() > kMaxEnglishChars) return false;
     for (wchar_t ch : text) {
         if (ch < L'a' || ch > L'z') return false;
     }
@@ -180,23 +211,35 @@ inline bool dpapi_protect(const std::vector<uint8_t>& plain, std::vector<uint8_t
     return true;
 }
 
-inline bool dpapi_unprotect(const std::vector<uint8_t>& cipher, std::vector<uint8_t>& plain) {
+enum class StoreRead { Ok, Unavailable, Corrupt };
+
+inline StoreRead dpapi_unprotect(const std::vector<uint8_t>& cipher, std::vector<uint8_t>& plain) {
     HMODULE mod = crypt32();
-    if (!mod) return false;
+    if (!mod) return StoreRead::Unavailable;
     static const auto fn = reinterpret_cast<CryptUnprotectDataFn>(
         reinterpret_cast<void*>(GetProcAddress(mod, "CryptUnprotectData")));
-    if (!fn) return false;
+    if (!fn) return StoreRead::Unavailable;
     static const uint8_t kEntropy[] = "Lexora.LearningLog.v1";
     CryptoBlob in{static_cast<DWORD>(cipher.size()), const_cast<BYTE*>(cipher.data())};
     CryptoBlob ent{static_cast<DWORD>(sizeof(kEntropy) - 1), const_cast<BYTE*>(kEntropy)};
-    CryptoBlob dec{};
-    if (!fn(&in, nullptr, &ent, nullptr, nullptr, kCryptProtectUiForbidden, &dec) || !dec.pbData) {
-        return false;
+    struct Decoded {
+        CryptoBlob value{};
+        ~Decoded() {
+            if (!value.pbData) return;
+            SecureZeroMemory(value.pbData, value.cbData);
+            LocalFree(value.pbData);
+        }
+    } dec;
+    if (!fn(&in, nullptr, &ent, nullptr, nullptr, kCryptProtectUiForbidden, &dec.value)) {
+        const DWORD error = GetLastError();
+        if (error == ERROR_INVALID_DATA || error == static_cast<DWORD>(NTE_BAD_DATA))
+            return StoreRead::Corrupt;
+        return StoreRead::Unavailable;
     }
-    plain.assign(dec.pbData, dec.pbData + dec.cbData);
-    SecureZeroMemory(dec.pbData, dec.cbData);
-    LocalFree(dec.pbData);
-    return true;
+    if (!dec.value.pbData || !dec.value.cbData || dec.value.cbData > kMaxBlobBytes)
+        return StoreRead::Corrupt;
+    plain.assign(dec.value.pbData, dec.value.pbData + dec.value.cbData);
+    return StoreRead::Ok;
 }
 
 inline std::wstring store_dir() {
@@ -244,12 +287,55 @@ bool read_pod(const std::vector<uint8_t>& src, size_t& pos, T& v) {
     return true;
 }
 
-inline bool read_file_bytes(const std::wstring& path, std::vector<uint8_t>& out) {
-    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+inline uint64_t join_words(DWORD hi, DWORD lo) {
+    return (static_cast<uint64_t>(hi) << 32) | lo;
+}
+
+inline bool file_revision(HANDLE file, StoreRevision& rev) {
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(file, &info)) return false;
+    rev = {info.dwVolumeSerialNumber, join_words(info.nFileIndexHigh, info.nFileIndexLow),
+           join_words(info.ftLastWriteTime.dwHighDateTime, info.ftLastWriteTime.dwLowDateTime),
+           join_words(info.nFileSizeHigh, info.nFileSizeLow), true};
+    return true;
+}
+
+inline bool absent(DWORD error) {
+    return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+}
+
+inline std::optional<StoreRevision> query_revision() {
+    const auto path = store_path();
+    if (path.empty()) return std::nullopt;
+    HANDLE f = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return absent(GetLastError())
+        ? std::optional<StoreRevision>(StoreRevision{}) : std::nullopt;
+    StoreRevision rev{};
+    const bool ok = file_revision(f, rev);
+    CloseHandle(f);
+    if (!ok) return std::nullopt;
+    return rev;
+}
+
+inline bool read_file_bytes(const std::wstring& path, std::vector<uint8_t>& out,
+                            StoreRevision* revision = nullptr) {
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (f == INVALID_HANDLE_VALUE) return false;
+    if (revision && !file_revision(f, *revision)) {
+        CloseHandle(f);
+        SetLastError(ERROR_READ_FAULT);
+        return false;
+    }
     LARGE_INTEGER sz{};
-    if (!GetFileSizeEx(f, &sz) || sz.QuadPart <= 0 || static_cast<size_t>(sz.QuadPart) > kMaxBlobBytes) {
+    if (!GetFileSizeEx(f, &sz)) {
+        CloseHandle(f);
+        SetLastError(ERROR_READ_FAULT);
+        return false;
+    }
+    if (sz.QuadPart <= 0 || static_cast<uint64_t>(sz.QuadPart) > kMaxBlobBytes) {
         CloseHandle(f);
         SetLastError(ERROR_INVALID_DATA);
         return false;
@@ -300,8 +386,10 @@ inline bool parse_entries(const std::vector<uint8_t>& plain, std::vector<Entry>&
     uint32_t count = 0;
     uint64_t reserved = 0;
     if (!read_pod(plain, pos, magic) || magic != kMagic) return false;
-    if (!read_pod(plain, pos, version) || version != kVersion) return false;
-    if (!read_pod(plain, pos, count) || count > kMaxEntries) return false;
+    if (!read_pod(plain, pos, version) || (version != kLegacyVersion && version != kVersion))
+        return false;
+    const size_t limit = version == kLegacyVersion ? kLegacyMaxEntries : kMaxEntries;
+    if (!read_pod(plain, pos, count) || count > limit) return false;
     if (!read_pod(plain, pos, reserved)) return false;
 
     std::vector<Entry> parsed;
@@ -325,7 +413,9 @@ inline bool parse_entries(const std::vector<uint8_t>& plain, std::vector<Entry>&
         if (!read_pod(plain, pos, e.count)) return false;
         if (!read_pod(plain, pos, e.first_seen_ms)) return false;
         if (!read_pod(plain, pos, e.last_seen_ms)) return false;
+        if (version == kVersion && !read_pod(plain, pos, e.corrections)) return false;
         if (e.code.empty() || !is_learnable_word(e.word) || e.count == 0) continue;
+        if (e.corrections > e.count) return false;
         parsed.push_back(std::move(e));
     }
     if (pos != plain.size() || reserved != 0) return false;
@@ -340,6 +430,7 @@ inline std::vector<uint8_t> serialize_entries(const std::vector<Entry>& entries)
         uint32_t count;
         uint64_t first_seen_ms;
         uint64_t last_seen_ms;
+        uint32_t corrections;
     };
     std::vector<Encoded> valid;
     valid.reserve(std::min(entries.size(), kMaxEntries));
@@ -352,7 +443,8 @@ inline std::vector<uint8_t> serialize_entries(const std::vector<Entry>& entries)
             e.count == 0 || !is_learnable_word(e.word)) {
             continue;
         }
-        valid.push_back(Encoded{code_u8, word_u8, e.count, e.first_seen_ms, e.last_seen_ms});
+        valid.push_back(Encoded{code_u8, word_u8, e.count, e.first_seen_ms, e.last_seen_ms,
+                                std::min(e.corrections, e.count)});
     }
 
     std::vector<uint8_t> plain;
@@ -371,25 +463,32 @@ inline std::vector<uint8_t> serialize_entries(const std::vector<Entry>& entries)
         write_pod(plain, e.count);
         write_pod(plain, e.first_seen_ms);
         write_pod(plain, e.last_seen_ms);
+        write_pod(plain, e.corrections);
     }
     return plain;
 }
 
 // Missing is empty; every other read/decryption/format failure must block writes.
-inline bool load_unlocked(std::vector<Entry>& entries) {
+inline StoreRead load_unlocked(std::vector<Entry>& entries, StoreRevision* revision = nullptr) {
     entries.clear();
     const auto path = store_path();
-    if (path.empty()) return false;
+    if (path.empty()) return StoreRead::Unavailable;
     std::vector<uint8_t> cipher;
-    if (!read_file_bytes(path, cipher)) {
+    if (!read_file_bytes(path, cipher, revision)) {
         const DWORD error = GetLastError();
-        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+        if (error == ERROR_INVALID_DATA) return StoreRead::Corrupt;
+        if (!absent(error)) return StoreRead::Unavailable;
+        if (revision) *revision = {};
+        return StoreRead::Ok;
     }
     std::vector<uint8_t> plain;
-    if (!dpapi_unprotect(cipher, plain)) return false;
-    const bool valid = parse_entries(plain, entries);
-    if (!plain.empty()) SecureZeroMemory(plain.data(), plain.size());
-    return valid;
+    const auto decoded = dpapi_unprotect(cipher, plain);
+    if (decoded != StoreRead::Ok) return decoded;
+    struct ClearPlain {
+        std::vector<uint8_t>& bytes;
+        ~ClearPlain() { if (!bytes.empty()) SecureZeroMemory(bytes.data(), bytes.size()); }
+    } clear{plain};
+    return parse_entries(plain, entries) ? StoreRead::Ok : StoreRead::Corrupt;
 }
 
 inline bool save_unlocked(const std::vector<Entry>& entries) {
@@ -406,11 +505,36 @@ inline bool save_unlocked(const std::vector<Entry>& entries) {
 
 }  // namespace detail
 
+// An unchanged file needs only a metadata read. On replacement, obtain the new
+// revision from the same handle that supplied the committed DPAPI snapshot.
+inline SnapshotResult load_snapshot_since(const std::optional<StoreRevision>& known,
+                                           std::vector<Entry>& entries, StoreRevision& revision) {
+    const auto observed = detail::query_revision();
+    if (!observed.has_value()) return SnapshotResult::Unavailable;
+    if (known && *known == *observed) return SnapshotResult::Unchanged;
+    detail::ScopedMutex lock;
+    if (!lock.locked) return SnapshotResult::Unavailable;
+    const auto result = detail::load_unlocked(entries, &revision);
+    if (result == detail::StoreRead::Corrupt) return SnapshotResult::Corrupt;
+    if (result != detail::StoreRead::Ok) return SnapshotResult::Unavailable;
+    return known && *known == revision ? SnapshotResult::Unchanged : SnapshotResult::Changed;
+}
+
+// Bounded historical uses and corrections lose their retention value over
+// time. A recently confirmed low-frequency phrase can displace a stale one.
+inline uint32_t retention_value(const Entry& e, uint64_t now_ms) {
+    constexpr uint64_t kWeek = 7ULL * 24 * 60 * 60 * 1000;
+    const auto age = now_ms > e.last_seen_ms ? (now_ms - e.last_seen_ms) / kWeek : 0;
+    const auto shift = static_cast<unsigned>(std::min<uint64_t>(age, 10));
+    const uint32_t weight = 16 + std::min(e.count, 32u) + 4 * std::min(e.corrections, 8u);
+    return weight >> shift;
+}
+
 inline Summary load_summary() {
     Summary out{};
     detail::ScopedMutex lock;
-    if (!lock.locked) return out;
-    detail::load_unlocked(out.entries);
+    if (!lock.locked || detail::load_unlocked(out.entries) != detail::StoreRead::Ok) return out;
+    out.storage_available = true;
 
     std::sort(out.entries.begin(), out.entries.end(), [](const Entry& a, const Entry& b) {
         if (a.last_seen_ms != b.last_seen_ms) return a.last_seen_ms > b.last_seen_ms;
@@ -431,7 +555,8 @@ inline Summary load_summary() {
 }
 
 inline bool record_word(const std::wstring& raw_code, const std::wstring& raw_word,
-                        std::optional<DWORD> expected_generation = std::nullopt) {
+                        std::optional<DWORD> expected_generation = std::nullopt,
+                        bool correction = false, RecordResult* result = nullptr) {
     if (!is_learnable_word(raw_word)) return false;
     const std::wstring word = normalize_word(raw_word);
     const std::wstring code = is_learnable_english(word) ? word : compact_code(raw_code);
@@ -447,36 +572,47 @@ inline bool record_word(const std::wstring& raw_code, const std::wstring& raw_wo
          read_setting(L"ClearGeneration") != *expected_generation)) return false;
 
     std::vector<Entry> entries;
-    if (!detail::load_unlocked(entries)) return false;
+    StoreRevision previous{};
+    if (detail::load_unlocked(entries, &previous) != detail::StoreRead::Ok) return false;
 
-    const uint64_t now = now_epoch_ms();
-    bool found = false;
-    for (auto& e : entries) {
-        if (e.code == code && e.word == word) {
-            if (e.count < UINT32_MAX) ++e.count;
-            e.last_seen_ms = now;
-            found = true;
-            break;
-        }
+    const uint64_t wall_ms = now_epoch_ms();
+    uint64_t now = wall_ms;
+    // Some hosts commit consecutive selections within one Windows timer tick.
+    // Order them under the same store mutex; ignore large future timestamps
+    // after a clock correction rather than let them permanently advance time.
+    for (const auto& entry : entries) {
+        if (entry.last_seen_ms >= now && entry.last_seen_ms - wall_ms < 1000)
+            now = entry.last_seen_ms + 1;
     }
-    if (!found) {
+    auto found = std::find_if(entries.begin(), entries.end(),
+                              [&](const Entry& e) { return e.code == code && e.word == word; });
+    bool evicted = false;
+    if (found == entries.end()) {
         if (entries.size() >= kMaxEntries) {
-            // Evict least-recently-used low-frequency entry to stay within kMaxEntries.
-            auto victim = std::min_element(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) {
-                if (a.count != b.count) return a.count < b.count;
-                return a.last_seen_ms < b.last_seen_ms;
+            const auto victim = std::min_element(entries.begin(), entries.end(), [&](const Entry& a, const Entry& b) {
+                const auto a_value = retention_value(a, now);
+                const auto b_value = retention_value(b, now);
+                if (a_value != b_value) return a_value < b_value;
+                if (a.last_seen_ms != b.last_seen_ms) return a.last_seen_ms < b.last_seen_ms;
+                return a.first_seen_ms < b.first_seen_ms;
             });
-            if (victim != entries.end()) entries.erase(victim);
+            entries.erase(victim);
+            evicted = true;
         }
-        Entry e{};
-        e.code = code;
-        e.word = word;
-        e.count = 1;
-        e.first_seen_ms = now;
-        e.last_seen_ms = now;
-        entries.push_back(std::move(e));
+        entries.push_back({code, word, 0, now, now, 0});
+        found = std::prev(entries.end());
     }
-    return detail::save_unlocked(entries);
+    if (found->count < UINT32_MAX) ++found->count;
+    if (correction && found->corrections < found->count) ++found->corrections;
+    found->last_seen_ms = now;
+
+    // Construct the acknowledgement before replacement; no in-memory success
+    // may be reported until the encrypted file has been atomically committed.
+    Entry acknowledged;
+    if (result) acknowledged = *found;
+    if (!detail::save_unlocked(entries)) return false;
+    if (result) *result = {std::move(acknowledged), previous, detail::query_revision(), evicted};
+    return true;
 }
 
 inline bool clear_all(bool notify = false) {

@@ -1,4 +1,5 @@
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -6,8 +7,8 @@ use lexora_dictionary::{Entry, EntryKind, EntrySource, Hlc};
 use lexora_engine::{Engine, EngineError, FieldKind, InputContext, Query};
 use lexora_intelligence::{
     canonical_frequency_key, detect_protected_entity, expand_shuangpin,
-    is_pinyin_with_partial_tail, simplified_to_traditional, CandidateOrigin, FuzzyPinyinConfig,
-    IntelligenceConfig, IntelligencePipeline, ShuangpinScheme,
+    is_pinyin_with_partial_tail, segment_pinyin, simplified_to_traditional, CandidateOrigin,
+    FuzzyPinyinConfig, IntelligenceConfig, IntelligencePipeline, ShuangpinScheme,
 };
 use lexora_rime::{RimeEngine, MAX_CANDIDATES, MAX_INPUT_BYTES};
 
@@ -15,7 +16,12 @@ use crate::english;
 
 const PAGE_SIZE: usize = 5;
 const MAX_MANUAL: usize = 256;
-const MAX_LEARNED: usize = 2048;
+const MAX_LEARNED: usize = 4096;
+const MAX_ALIAS_SCAN: usize = 128;
+const MAX_HAN_CHARS: usize = 16;
+const MAX_LEARNED_CODE_BYTES: usize = 64;
+const DAY_MS: u64 = 86_400_000;
+const PREVIEW_MS: u64 = 30_000;
 /// Learned words for the exact code that the engine did not offer this time.
 const MAX_RECALLED: usize = 3;
 
@@ -65,6 +71,89 @@ impl Key {
 struct Candidate {
     text: String,
     native_index: Option<usize>,
+    origin: &'static str,
+    raw_score: f32,
+    pinyin_score: f32,
+    context_score: f32,
+    base: f32,
+    frequency: f32,
+    recency: f32,
+    correction: f32,
+    match_strength: f32,
+}
+
+impl Candidate {
+    fn new(text: String, native_index: Option<usize>, origin: &'static str) -> Self {
+        Self {
+            text,
+            native_index,
+            origin,
+            raw_score: 0.0,
+            pinyin_score: 0.0,
+            context_score: 0.0,
+            base: 0.0,
+            frequency: 0.0,
+            recency: 0.0,
+            correction: 0.0,
+            match_strength: 0.0,
+        }
+    }
+    fn score(&self) -> f32 {
+        self.base + self.frequency + self.recency + self.correction
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct LearnedStats {
+    count: u32,
+    last_seen_ms: u64,
+    corrections: u32,
+}
+
+#[derive(Clone)]
+struct Preview {
+    code: String,
+    text: String,
+    at_ms: u64,
+    correction: bool,
+}
+
+#[derive(Clone, Copy)]
+struct LearningMatch {
+    stats: LearnedStats,
+    strength: f32,
+    preview: bool,
+    preview_correction: bool,
+}
+
+type RecencyIndex = BTreeSet<(Reverse<u64>, String, String)>;
+
+#[derive(Clone, Copy)]
+struct Pronunciation {
+    ends: [u8; MAX_HAN_CHARS],
+    count: usize,
+}
+
+impl Pronunciation {
+    fn parse(code: &str) -> Option<Self> {
+        if code.len() > MAX_LEARNED_CODE_BYTES {
+            return None;
+        }
+        let syllables = segment_pinyin(code)?;
+        if syllables.len() > MAX_HAN_CHARS {
+            return None;
+        }
+        let mut ends = [0; MAX_HAN_CHARS];
+        let mut offset = 0;
+        for (syllable, end) in syllables.iter().zip(ends.iter_mut()) {
+            offset += syllable.len();
+            *end = offset as u8;
+        }
+        Some(Self {
+            ends,
+            count: syllables.len(),
+        })
+    }
 }
 
 pub(crate) struct Session {
@@ -87,9 +176,13 @@ pub(crate) struct Session {
     commit: Option<String>,
     pending_learning: Option<(String, String, bool)>,
     manual: HashMap<String, Vec<String>>,
-    frequencies: HashMap<String, HashMap<String, u32>>,
-    english_frequencies: HashMap<String, u32>,
+    frequencies: HashMap<String, HashMap<String, LearnedStats>>,
+    english_frequencies: HashMap<String, LearnedStats>,
+    recent_by_initial: [RecencyIndex; 26],
+    pronunciations: HashMap<String, Option<Pronunciation>>,
+    learning_preview: Option<Preview>,
     learned_count: usize,
+    last_learning_ms: u64,
 }
 
 impl Session {
@@ -116,7 +209,11 @@ impl Session {
             manual: HashMap::new(),
             frequencies: HashMap::new(),
             english_frequencies: HashMap::new(),
+            recent_by_initial: std::array::from_fn(|_| BTreeSet::new()),
+            pronunciations: HashMap::new(),
+            learning_preview: None,
             learned_count: 0,
+            last_learning_ms: 0,
         }
     }
 
@@ -140,9 +237,13 @@ impl Session {
     }
 
     pub(crate) fn set_learning(&mut self, enabled: bool) {
-        self.pending_learning = None;
+        if self.learning != enabled {
+            self.pending_learning = None;
+            self.learning_preview = None;
+        }
         self.learning = enabled;
-        self.intelligence.config.personalized_learning = enabled;
+        // Desktop uses its persisted personal history once, in the final cross-source scorer.
+        self.intelligence.config.personalized_learning = false;
     }
 
     pub(crate) fn set_private(&mut self, enabled: bool) {
@@ -232,12 +333,21 @@ impl Session {
 
     pub(crate) fn clear_learning(&mut self) {
         self.reset();
-        self.frequencies.clear();
-        self.english_frequencies.clear();
+        self.replace_learned_snapshot();
         self.intelligence.personal.clear();
         self.intelligence.clear_short_context();
         self.next_predictions.clear();
+    }
+
+    pub(crate) fn replace_learned_snapshot(&mut self) {
+        self.frequencies.clear();
+        self.english_frequencies.clear();
+        self.pronunciations.clear();
+        for records in &mut self.recent_by_initial {
+            records.clear();
+        }
         self.learned_count = 0;
+        self.last_learning_ms = 0;
     }
 
     pub(crate) fn record_learned(
@@ -278,6 +388,7 @@ impl Session {
         self.segment_selected = false;
         self.commit = None;
         self.pending_learning = None;
+        self.learning_preview = None;
     }
 
     pub(crate) fn handles(&self, key: Key) -> bool {
@@ -360,6 +471,10 @@ impl Session {
         self.may_learn() && !self.segment_selected
     }
 
+    fn personal_ranking(&self) -> bool {
+        self.learning && self.personalize() && detect_protected_entity(&self.raw).is_none()
+    }
+
     fn may_learn(&self) -> bool {
         self.scope == Scope::Text && !self.private
     }
@@ -435,7 +550,6 @@ impl Session {
             .and_then(|c| self.manual.get(c))
             .cloned()
             .unwrap_or_default();
-        let frequencies = code.as_ref().and_then(|c| self.frequencies.get(c)).cloned();
         let (english_front, english_after_first) = self.english_suggestions();
 
         let native = if self.rime_compatible() {
@@ -448,7 +562,7 @@ impl Session {
         let now_sec = now_epoch_secs();
         let aux = &mut self.aux_engine;
 
-        let mut ranked = self.intelligence.rank(
+        let ranked = self.intelligence.rank(
             &eff,
             &ctx,
             &native_texts,
@@ -456,25 +570,6 @@ impl Session {
             now_sec,
             |alt_py, limit| query_aux_rime(aux, alt_py, limit),
         );
-
-        // Apply session frequency map (preserving exact existing frequency-boost contract in c_abi.rs)
-        if let Some(counts) = frequencies.as_ref() {
-            ranked.sort_by(|a, b| {
-                let am = matches!(a.origin, CandidateOrigin::ManualUser);
-                let bm = matches!(b.origin, CandidateOrigin::ManualUser);
-                bm.cmp(&am).then_with(|| {
-                    let fa = counts
-                        .get(&canonical_frequency_key(&a.text))
-                        .copied()
-                        .unwrap_or(0);
-                    let fb = counts
-                        .get(&canonical_frequency_key(&b.text))
-                        .copied()
-                        .unwrap_or(0);
-                    fb.cmp(&fa).then_with(|| b.score.total_cmp(&a.score))
-                })
-            });
-        }
 
         let has_mixed_top = ranked.first().is_some_and(|c| {
             matches!(
@@ -494,10 +589,7 @@ impl Session {
         for word in &manual_words {
             push_unique(
                 &mut final_list,
-                Candidate {
-                    text: word.clone(),
-                    native_index: None,
-                },
+                Candidate::new(word.clone(), None, "manual"),
             );
         }
 
@@ -511,7 +603,12 @@ impl Session {
             )
         });
         let raw_is_exact_or_prefix_eng = english_front.iter().any(|w| {
-            w == &self.raw || w.starts_with(&self.raw) || self.english_frequencies.contains_key(w)
+            w == &self.raw
+                || w.starts_with(&self.raw)
+                || (self.personal_ranking()
+                    && self.english_frequencies.get(w).is_some_and(|record| {
+                        now_epoch_ms().saturating_sub(record.last_seen_ms) <= 30 * DAY_MS
+                    }))
         });
         if !has_mixed_top
             && !english_front.is_empty()
@@ -520,32 +617,31 @@ impl Session {
                 || detect_protected_entity(&self.raw).is_some())
         {
             for w in &english_front {
-                push_unique(
-                    &mut final_list,
-                    Candidate {
-                        text: w.clone(),
-                        native_index: None,
-                    },
-                );
+                push_unique(&mut final_list, Candidate::new(w.clone(), None, "english"));
             }
         }
 
-        let mut ranked_iter = ranked.into_iter().map(|c| Candidate {
-            text: c.text,
-            native_index: c.native_index,
+        let mut ranked_iter = ranked.into_iter().map(|c| {
+            let origin = match c.origin {
+                CandidateOrigin::NativeRime(_) => "rime",
+                CandidateOrigin::MixedEnZh => "mixed",
+                CandidateOrigin::ProtectedEntity => "protected",
+                CandidateOrigin::PinyinCorrected => "pinyin-corrected",
+                CandidateOrigin::DomainOrJianpin => "lexicon",
+                CandidateOrigin::ManualUser => "manual",
+            };
+            let mut candidate = Candidate::new(c.text, c.native_index, origin);
+            candidate.raw_score = c.score;
+            candidate.pinyin_score = c.pinyin_match;
+            candidate.context_score = c.context_lm_score;
+            candidate
         });
         if !english_after_first.is_empty() {
             if let Some(first) = ranked_iter.next() {
                 push_unique(&mut final_list, first);
             }
             for w in &english_after_first {
-                push_unique(
-                    &mut final_list,
-                    Candidate {
-                        text: w.clone(),
-                        native_index: None,
-                    },
-                );
+                push_unique(&mut final_list, Candidate::new(w.clone(), None, "english"));
             }
         }
         for c in ranked_iter {
@@ -553,20 +649,14 @@ impl Session {
         }
         // Any remaining English suggestions go after Chinese candidates
         for w in &english_front {
-            push_unique(
-                &mut final_list,
-                Candidate {
-                    text: w.clone(),
-                    native_index: None,
-                },
-            );
+            push_unique(&mut final_list, Candidate::new(w.clone(), None, "english"));
         }
 
-        // Learned choices must survive the final English/Chinese merge as well, including
-        // words built by picking a phrase piece by piece that the engine never offers whole.
-        let traditional = self.intelligence.config.traditional_chinese;
-        recall_learned_candidates(&mut final_list, frequencies.as_ref(), traditional);
-        promote_learned_candidates(&mut final_list, frequencies.as_ref(), &manual_words);
+        self.rank_personal(
+            &mut final_list,
+            &eff,
+            self.intelligence.config.traditional_chinese,
+        );
         self.remaining = final_list.len();
         self.cached_ranked = final_list;
         self.candidates = self
@@ -582,10 +672,11 @@ impl Session {
     fn read_page_legacy(&mut self, offset: usize) -> Result<(), EngineError> {
         let code = self.personalize().then(|| compact(&self.raw));
         let manual = code.as_ref().and_then(|code| self.manual.get(code));
-        let frequencies = code.as_ref().and_then(|code| self.frequencies.get(code));
+        let has_personal =
+            self.personal_ranking() && (self.learned_count > 0 || self.learning_preview.is_some());
         let (english_front, english_after_first) = self.english_suggestions();
         let has_english = !english_front.is_empty() || !english_after_first.is_empty();
-        let ranked = manual.is_some() || frequencies.is_some() || has_english;
+        let ranked = manual.is_some() || has_personal || has_english;
         let native_offset = if ranked { 0 } else { offset };
         let native_limit = if ranked {
             MAX_CANDIDATES
@@ -599,29 +690,29 @@ impl Session {
                 .into_iter()
                 .take(PAGE_SIZE)
                 .enumerate()
-                .map(|(index, candidate)| Candidate {
-                    text: candidate.text,
-                    native_index: Some(index),
+                .map(|(index, candidate)| {
+                    let mut cand = Candidate::new(candidate.text, Some(index), "rime");
+                    cand.base = base_for_position(offset + index);
+                    cand
                 })
                 .collect();
             return Ok(());
         }
         let mut candidates = Vec::new();
         if let Some(words) = manual {
-            candidates.extend(words.iter().cloned().map(|text| Candidate {
-                text,
-                native_index: None,
-            }));
+            candidates.extend(
+                words
+                    .iter()
+                    .cloned()
+                    .map(|text| Candidate::new(text, None, "manual")),
+            );
         }
         for word in &english_front {
             if !candidates.iter().any(|c| c.text == *word) {
-                candidates.push(Candidate {
-                    text: word.clone(),
-                    native_index: None,
-                });
+                candidates.push(Candidate::new(word.clone(), None, "english"));
             }
         }
-        let mut native: Vec<_> = native
+        let native: Vec<_> = native
             .into_iter()
             .enumerate()
             .filter(|(_, c)| {
@@ -630,34 +721,21 @@ impl Session {
                     && !english_after_first.iter().any(|w| w == &c.text)
             })
             .collect();
-        if let Some(counts) = frequencies {
-            native
-                .sort_by_key(|(_, c)| std::cmp::Reverse(counts.get(&c.text).copied().unwrap_or(0)));
-        }
-        let mut native_iter = native.into_iter().map(|(index, candidate)| Candidate {
-            text: candidate.text,
-            native_index: Some(index),
-        });
+        let mut native_iter = native
+            .into_iter()
+            .map(|(index, candidate)| Candidate::new(candidate.text, Some(index), "rime"));
         if !english_after_first.is_empty() {
             if let Some(first_native) = native_iter.next() {
                 candidates.push(first_native);
             }
             for word in &english_after_first {
                 if !candidates.iter().any(|c| c.text == *word) {
-                    candidates.push(Candidate {
-                        text: word.clone(),
-                        native_index: None,
-                    });
+                    candidates.push(Candidate::new(word.clone(), None, "english"));
                 }
             }
         }
         candidates.extend(native_iter);
-        recall_learned_candidates(&mut candidates, frequencies, false);
-        promote_learned_candidates(
-            &mut candidates,
-            frequencies,
-            manual.map(Vec::as_slice).unwrap_or(&[]),
-        );
+        self.rank_personal(&mut candidates, &self.effective_input(), false);
         self.remaining = candidates.len();
         self.candidates = candidates
             .into_iter()
@@ -675,13 +753,17 @@ impl Session {
         {
             return (Vec::new(), Vec::new());
         }
-        let empty = HashMap::new();
-        let learned = if self.personalize() {
-            &self.english_frequencies
+        // The English lookup contributes candidates, not an alternative personal ranking.
+        let learned: HashMap<String, u32> = if self.personal_ranking() {
+            let now = now_epoch_ms();
+            self.english_frequencies
+                .iter()
+                .map(|(word, stats)| (word.clone(), 1 + (retention(*stats, now) * 1_000.0) as u32))
+                .collect()
         } else {
-            &empty
+            HashMap::new()
         };
-        let matches = english::suggest_with_learned(&self.raw, learned, 3);
+        let matches = english::suggest_with_learned(&self.raw, &learned, 3);
         if matches.is_empty() {
             return (Vec::new(), Vec::new());
         }
@@ -734,7 +816,7 @@ impl Session {
                 text == chosen_text && (learnable(&text) || learnable_english(&text))
             };
             let learn = (allowed && learnable_pick)
-                .then(|| (compact(&self.raw), text.clone(), was_non_top1));
+                .then(|| (compact(&self.effective_input()), text.clone(), was_non_top1));
             self.reset();
             let ctx = self.input_context();
             self.intelligence.append_short_context(&ctx, &text);
@@ -773,49 +855,355 @@ impl Session {
         if delta == 0 {
             return Err(SessionError::BadArgument);
         }
-        if learnable_english(text) {
-            let word = text.to_ascii_lowercase();
-            if let Some(count) = self.english_frequencies.get_mut(&word) {
-                *count = count.saturating_add(delta);
-            } else if self.learned_count < MAX_LEARNED {
-                self.english_frequencies.insert(word, delta);
-                self.learned_count += 1;
-            }
+        let (key, word, english) = learning_key(code, text).ok_or(SessionError::BadArgument)?;
+        let prev = self.stats(&key, &word, english).unwrap_or_default();
+        self.record_learned_v2(
+            code,
+            text,
+            prev.count.saturating_add(delta),
+            now_epoch_ms().max(self.last_learning_ms.saturating_add(1)),
+            prev.corrections
+                .saturating_add(if is_correction { delta } else { 0 }),
+        )
+    }
+
+    fn stats(&self, code: &str, word: &str, english: bool) -> Option<LearnedStats> {
+        if english {
+            self.english_frequencies.get(word).copied()
+        } else {
+            self.frequencies.get(code)?.get(word).copied()
+        }
+    }
+
+    pub(crate) fn record_learned_v2(
+        &mut self,
+        code: &str,
+        text: &str,
+        count: u32,
+        last_seen_ms: u64,
+        corrections: u32,
+    ) -> Result<(), SessionError> {
+        let (key, word, english) = learning_key(code, text).ok_or(SessionError::BadArgument)?;
+        if corrections > count {
+            return Err(SessionError::BadArgument);
+        }
+        let last_seen_ms = last_seen_ms.min(now_epoch_ms().saturating_add(1_000));
+        let old = self.stats(&key, &word, english);
+        if count > 0
+            && old.is_some_and(|prev| {
+                (prev.last_seen_ms, prev.count, prev.corrections)
+                    > (last_seen_ms, count, corrections)
+            })
+        {
+            // The Windows snapshot can contain both scripts for the same canonical pair.
+            // Replaying an older variant must not undo a newer confirmed preference.
             return Ok(());
         }
-        if learnable(text) {
-            let code = compact(code);
-            if code.is_empty() {
-                return Err(SessionError::BadArgument);
+        self.last_learning_ms = self.last_learning_ms.max(last_seen_ms);
+        if count == 0 {
+            if let Some(old) = old {
+                self.remove_record(&key, &word, english, old);
             }
-            let canon = canonical_frequency_key(text);
-            if let Some(count) = self
-                .frequencies
-                .get_mut(&code)
-                .and_then(|words| words.get_mut(&canon))
-            {
-                *count = count.saturating_add(delta);
-            } else if self.learned_count < MAX_LEARNED {
+        } else {
+            if let Some(old) = old {
+                if !english {
+                    self.recent_by_initial[initial(&key)].remove(&(
+                        Reverse(old.last_seen_ms),
+                        key.clone(),
+                        word.clone(),
+                    ));
+                }
+            } else {
+                if self.learned_count >= MAX_LEARNED {
+                    self.evict_record();
+                }
+                self.learned_count += 1;
+            }
+            let stats = LearnedStats {
+                count,
+                last_seen_ms,
+                corrections,
+            };
+            if english {
+                self.english_frequencies.insert(word.clone(), stats);
+            } else {
+                self.recent_by_initial[initial(&key)].insert((
+                    Reverse(last_seen_ms),
+                    key.clone(),
+                    word.clone(),
+                ));
+                if !self.pronunciations.contains_key(&key) {
+                    self.pronunciations
+                        .insert(key.clone(), Pronunciation::parse(&key));
+                }
                 self.frequencies
-                    .entry(code.clone())
+                    .entry(key.clone())
                     .or_default()
-                    .insert(canon.clone(), delta);
-                self.learned_count += 1;
+                    .insert(word.clone(), stats);
             }
-            let normal_ctx = InputContext::new(FieldKind::Normal, false);
-            self.intelligence.personal.record_direct(
-                &normal_ctx,
-                &code,
-                &canon,
-                delta,
-                is_correction,
-                None,
-                None,
-                now_epoch_secs(),
-            );
-            return Ok(());
         }
-        Err(SessionError::BadArgument)
+        if self
+            .learning_preview
+            .as_ref()
+            .is_some_and(|p| p.code == key && p.text == word)
+        {
+            self.learning_preview = None;
+        }
+        Ok(())
+    }
+
+    fn remove_record(&mut self, code: &str, word: &str, english: bool, old: LearnedStats) {
+        if english {
+            self.english_frequencies.remove(word);
+        } else {
+            self.recent_by_initial[initial(code)].remove(&(
+                Reverse(old.last_seen_ms),
+                code.to_owned(),
+                word.to_owned(),
+            ));
+            if let Some(words) = self.frequencies.get_mut(code) {
+                words.remove(word);
+                if words.is_empty() {
+                    self.frequencies.remove(code);
+                    self.pronunciations.remove(code);
+                }
+            }
+        }
+        self.learned_count -= 1;
+    }
+
+    fn evict_record(&mut self) {
+        let now = now_epoch_ms();
+        let zh = self.frequencies.iter().flat_map(|(code, words)| {
+            words
+                .iter()
+                .map(move |(word, stats)| (code.as_str(), word.as_str(), *stats, false))
+        });
+        let en = self
+            .english_frequencies
+            .iter()
+            .map(|(word, stats)| (word.as_str(), word.as_str(), *stats, true));
+        let victim = zh
+            .chain(en)
+            .min_by(|a, b| {
+                retention(a.2, now)
+                    .total_cmp(&retention(b.2, now))
+                    .then_with(|| a.2.last_seen_ms.cmp(&b.2.last_seen_ms))
+                    .then_with(|| a.0.cmp(b.0))
+                    .then_with(|| a.1.cmp(b.1))
+            })
+            .map(|(code, word, stats, en)| (code.to_owned(), word.to_owned(), stats, en));
+        if let Some((code, word, stats, en)) = victim {
+            self.remove_record(&code, &word, en, stats);
+        }
+    }
+
+    pub(crate) fn preview_learned(
+        &mut self,
+        code: &str,
+        text: &str,
+        correction: bool,
+    ) -> Result<(), SessionError> {
+        if !self.learning || !self.may_learn() {
+            return Err(SessionError::BadArgument);
+        }
+        let (code, text, _) = learning_key(code, text).ok_or(SessionError::BadArgument)?;
+        self.learning_preview = Some(Preview {
+            code,
+            text,
+            at_ms: now_epoch_ms(),
+            correction,
+        });
+        Ok(())
+    }
+
+    pub(crate) fn cancel_learning_preview(&mut self) {
+        self.learning_preview = None;
+    }
+
+    pub(crate) fn candidate_diagnostic(&self, index: usize) -> Option<String> {
+        if self.private || self.scope != Scope::Text {
+            return None;
+        }
+        let c = self.candidates.get(index)?;
+        Some(format!(
+            "source={} base={:.3} engine={:.3} pinyin={:.3} lm={:.3} learning={:.3} recency={:.3} correction={:.3} match={:.2} final={:.3}",
+            c.origin, c.base, c.raw_score, c.pinyin_score, c.context_score, c.frequency, c.recency,
+            c.correction, c.match_strength, c.score(),
+        ))
+    }
+
+    fn rank_personal(&self, candidates: &mut Vec<Candidate>, effective: &str, traditional: bool) {
+        // The base preserves ordinary cross-source ordering; score margins retain context/LM
+        // confidence without treating unrelated sources' raw numeric scales as equivalent.
+        let top_score = candidates
+            .iter()
+            .find(|c| c.raw_score.is_finite() && c.raw_score != 0.0)
+            .map_or(0.0, |c| c.raw_score);
+        let mut ceiling = 1.0_f32;
+        for (position, candidate) in candidates.iter_mut().enumerate() {
+            let confidence_margin = if candidate.raw_score != 0.0 {
+                ((top_score - candidate.raw_score) * 0.035).clamp(0.0, 0.21)
+            } else {
+                0.0
+            };
+            candidate.base = (base_for_position(position) - confidence_margin).min(ceiling);
+            ceiling = candidate.base - 0.000_1;
+        }
+        if !self.personal_ranking() || (self.learned_count == 0 && self.learning_preview.is_none())
+        {
+            return;
+        }
+        let raw = compact(&self.raw);
+        let code = compact(effective);
+        if raw.is_empty() || code.is_empty() || !self.rime_compatible() {
+            return;
+        }
+        let now = now_epoch_ms();
+        let mut history: HashMap<String, LearningMatch> = HashMap::new();
+        let exact = |stats| LearningMatch {
+            stats,
+            strength: 1.0,
+            preview: false,
+            preview_correction: false,
+        };
+        let mut found: BTreeSet<String> = candidates
+            .iter()
+            .map(|c| canonical_frequency_key(&c.text))
+            .collect();
+        // Exact typed encoding and expanded shuangpin may share one learned pair.
+        for key in [raw.as_str(), code.as_str()] {
+            if let Some(words) = self.frequencies.get(key) {
+                for (word, stats) in words {
+                    keep_best(&mut history, word, exact(*stats), now);
+                }
+            }
+        }
+        // Cross-code recall is only grounded in a complete previously observed spelling.
+        // Reverse transfer from an abbreviation requires the current engine to offer the
+        // exact word, so an ambiguous short code cannot invent words for a new reading.
+        if self.shuangpin == ShuangpinScheme::FullPinyin && code.len() <= MAX_LEARNED_CODE_BYTES {
+            let query_pronunciation = Pronunciation::parse(&code);
+            for (_, key, text) in self.recent_by_initial[initial(&code)]
+                .iter()
+                .take(MAX_ALIAS_SCAN)
+            {
+                if key == &code {
+                    continue;
+                }
+                let count = text.chars().count();
+                let recorded_pronunciation = self.pronunciations.get(key).copied().flatten();
+                let strength = alias_strength(
+                    key,
+                    recorded_pronunciation,
+                    &code,
+                    query_pronunciation,
+                    count,
+                    found.contains(text),
+                );
+                if strength > 0.0 {
+                    if let Some(stats) = self.stats(key, text, false) {
+                        keep_best(
+                            &mut history,
+                            text,
+                            LearningMatch {
+                                strength,
+                                ..exact(stats)
+                            },
+                            now,
+                        );
+                    }
+                }
+            }
+        }
+        for cand in candidates.iter().filter(|c| c.origin == "english") {
+            if let Some(stats) = self.english_frequencies.get(&cand.text) {
+                let strength = if raw == cand.text { 1.0 } else { 0.45 };
+                keep_best(
+                    &mut history,
+                    &cand.text,
+                    LearningMatch {
+                        strength,
+                        ..exact(*stats)
+                    },
+                    now,
+                );
+            }
+        }
+        if let Some(p) = self.learning_preview.as_ref().filter(|p| {
+            now.saturating_sub(p.at_ms) <= PREVIEW_MS && (p.code == raw || p.code == code)
+        }) {
+            let value = history
+                .entry(p.text.clone())
+                .or_insert_with(|| exact(LearnedStats::default()));
+            value.strength = 1.0;
+            value.preview = true;
+            value.preview_correction = p.correction;
+        }
+        let preferred = history
+            .iter()
+            .filter(|(_, item)| {
+                item.strength == 1.0
+                    && (item.preview_correction
+                        || (item.stats.corrections > 0
+                            && now.saturating_sub(item.stats.last_seen_ms) <= DAY_MS / 48))
+            })
+            .max_by(|(a_word, a), (b_word, b)| {
+                a.preview_correction
+                    .cmp(&b.preview_correction)
+                    .then_with(|| a.stats.last_seen_ms.cmp(&b.stats.last_seen_ms))
+                    .then_with(|| a.stats.corrections.cmp(&b.stats.corrections))
+                    .then_with(|| a.stats.count.cmp(&b.stats.count))
+                    .then_with(|| b_word.cmp(a_word))
+            })
+            .map(|(word, _)| word.as_str());
+        let preference = |word: &str, item: LearningMatch| {
+            if preferred == Some(word) {
+                2.10
+            } else {
+                repeated_preference(item, now)
+            }
+        };
+        let mut missing: Vec<_> = history
+            .iter()
+            .filter(|(word, _)| learnable(word) && !found.contains(*word))
+            .collect();
+        missing.sort_by(|a, b| {
+            (learning_score(*b.1, now) + preference(b.0, *b.1))
+                .total_cmp(&(learning_score(*a.1, now) + preference(a.0, *a.1)))
+                .then_with(|| a.0.cmp(b.0))
+        });
+        for (word, metadata) in missing.into_iter().take(MAX_RECALLED) {
+            if learning_score(*metadata, now) + preference(word, *metadata) < 0.12 {
+                continue;
+            }
+            let text = if traditional {
+                simplified_to_traditional(word)
+            } else {
+                word.clone()
+            };
+            if found.insert(word.clone()) {
+                let mut candidate = Candidate::new(text, None, "learned");
+                candidate.base = 0.17 + 0.08 * metadata.strength;
+                candidates.push(candidate);
+            }
+        }
+        for candidate in candidates.iter_mut() {
+            let word = canonical_frequency_key(&candidate.text);
+            if let Some(metadata) = history.get(&word) {
+                let (frequency, recency, correction) = learning_components(*metadata, now);
+                candidate.frequency = frequency;
+                candidate.recency = recency;
+                candidate.correction = correction + preference(&word, *metadata);
+                candidate.match_strength = metadata.strength;
+            }
+        }
+        // Manual and protected candidates are semantics, not learned scores; keep their priority.
+        candidates.sort_by(|a, b| {
+            source_priority(b.origin)
+                .cmp(&source_priority(a.origin))
+                .then_with(|| b.score().total_cmp(&a.score()))
+        });
     }
 
     pub(crate) fn snapshot(&self, handled: bool) -> (u32, usize, usize) {
@@ -839,63 +1227,172 @@ impl Session {
     }
 }
 
-// Adds learned words for this exact code that are missing from the list, most used first, so a
-// phrase the engine never offers whole (one picked piece by piece) can still come back.
-fn recall_learned_candidates(
-    candidates: &mut Vec<Candidate>,
-    frequencies: Option<&HashMap<String, u32>>,
-    traditional: bool,
-) {
-    let Some(counts) = frequencies else {
-        return;
-    };
-    let mut learned: Vec<(&String, u32)> = counts
-        .iter()
-        .filter(|(text, &count)| count > 0 && learnable(text))
-        .map(|(text, &count)| (text, count))
-        .collect();
-    learned.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
-    for (canon, _) in learned.into_iter().take(MAX_RECALLED) {
-        if candidates
-            .iter()
-            .any(|c| canonical_frequency_key(&c.text) == *canon)
-        {
-            continue;
-        }
-        let text = if traditional {
-            simplified_to_traditional(canon)
-        } else {
-            canon.clone()
-        };
-        candidates.push(Candidate {
-            text,
-            native_index: None,
-        });
+fn source_priority(origin: &str) -> u8 {
+    match origin {
+        "manual" => 2,
+        "protected" => 1,
+        _ => 0,
     }
 }
 
-// Stable final priority: explicit user words, learned choices for this code, then
-// the existing merged order. Keep candidate identities/native indices unchanged.
-fn promote_learned_candidates(
-    candidates: &mut [Candidate],
-    frequencies: Option<&HashMap<String, u32>>,
-    manual_words: &[String],
-) {
-    let Some(counts) = frequencies else {
-        return;
-    };
-    candidates.sort_by_cached_key(|candidate| {
-        let manual = manual_words.contains(&candidate.text);
-        let count = if manual {
-            0
-        } else {
-            counts
-                .get(&canonical_frequency_key(&candidate.text))
-                .copied()
-                .unwrap_or(0)
-        };
-        (!manual, std::cmp::Reverse(count))
+fn base_for_position(position: usize) -> f32 {
+    // Flatten large lists into a bounded range without losing baseline order.
+    0.64 / (1.0 + 0.38 * position as f32) + 0.04
+}
+
+fn initial(code: &str) -> usize {
+    (code.as_bytes()[0] - b'a') as usize
+}
+
+fn learning_key(code: &str, text: &str) -> Option<(String, String, bool)> {
+    if learnable_english(text) {
+        return Some((text.to_owned(), text.to_owned(), true));
+    }
+    if !learnable(text)
+        || code.is_empty()
+        || code.len() > MAX_LEARNED_CODE_BYTES
+        || !code.bytes().all(|b| b.is_ascii_lowercase() || b == b'\'')
+    {
+        return None;
+    }
+    let code = compact(code);
+    (!code.is_empty()).then(|| (code, canonical_frequency_key(text), false))
+}
+
+fn decay(last_seen: u64, now: u64, half_life_ms: u64) -> f32 {
+    if last_seen == 0 {
+        return 0.0;
+    }
+    (-(now.saturating_sub(last_seen) as f32 / half_life_ms as f32)).exp2()
+}
+
+fn retention(stats: LearnedStats, now: u64) -> f32 {
+    (stats.count as f32).ln_1p().min(4.0) * decay(stats.last_seen_ms, now, 30 * DAY_MS)
+        + 0.25
+            * (stats.corrections as f32).ln_1p().min(3.0)
+            * decay(stats.last_seen_ms, now, 30 * DAY_MS)
+}
+
+fn learning_components(record: LearningMatch, now: u64) -> (f32, f32, f32) {
+    let stats = record.stats;
+    let frequency = ((stats.count as f32).ln_1p() * 0.18).min(0.52)
+        * decay(stats.last_seen_ms, now, 21 * DAY_MS);
+    let recency = (0.39 * decay(stats.last_seen_ms, now, DAY_MS / 2)).max(if record.preview {
+        0.39
+    } else {
+        0.0
     });
+    let correction = if stats.corrections > 0 {
+        0.76 * decay(stats.last_seen_ms, now, DAY_MS / 48)
+            + ((stats.corrections.saturating_sub(1) as f32).ln_1p() * 0.14).min(0.30)
+                * decay(stats.last_seen_ms, now, 14 * DAY_MS)
+    } else {
+        0.0
+    };
+    let correction = correction.max(if record.preview_correction { 0.76 } else { 0.0 });
+    let s = record.strength;
+    (frequency * s, recency * s, correction * s)
+}
+
+fn repeated_preference(item: LearningMatch, now: u64) -> f32 {
+    if item.strength == 1.0 && item.stats.corrections > 0 && item.stats.count >= 3 {
+        // Repeated confirmations create a sustained but finite preference. Context
+        // can matter again as that signal ages.
+        1.45 * decay(item.stats.last_seen_ms, now, 14 * DAY_MS)
+    } else {
+        0.0
+    }
+}
+
+fn learning_score(record: LearningMatch, now: u64) -> f32 {
+    let (a, b, c) = learning_components(record, now);
+    a + b + c
+}
+
+fn keep_best(history: &mut HashMap<String, LearningMatch>, word: &str, m: LearningMatch, now: u64) {
+    if let Some(old) = history.get_mut(word) {
+        let strength = |item: LearningMatch| {
+            // Keep a recent exact correction attached to this code even if a
+            // different spelling happened to have more usage for the same word.
+            let specific = item.strength == 1.0
+                && item.stats.corrections > 0
+                && now.saturating_sub(item.stats.last_seen_ms) <= DAY_MS / 48;
+            (
+                specific,
+                learning_score(item, now) + repeated_preference(item, now),
+            )
+        };
+        let new = strength(m);
+        let current = strength(*old);
+        if new
+            .0
+            .cmp(&current.0)
+            .then_with(|| new.1.total_cmp(&current.1))
+            .is_gt()
+        {
+            *old = m;
+        }
+    } else {
+        history.insert(word.to_owned(), m);
+    }
+}
+
+fn alias_strength(
+    recorded: &str,
+    recorded_pronunciation: Option<Pronunciation>,
+    query: &str,
+    query_pronunciation: Option<Pronunciation>,
+    chars: usize,
+    listed: bool,
+) -> f32 {
+    let expected = |p: Pronunciation| p.count == chars;
+    if let Some(full) = recorded_pronunciation.filter(|&p| expected(p)) {
+        // An input that is already a complete spelling for this many characters
+        // should not be reinterpreted as a different pronunciation for recall.
+        if !query_pronunciation.is_some_and(expected)
+            && prefix_sequence_matches(query, recorded, full)
+        {
+            return 0.66;
+        }
+    }
+    if listed {
+        if let Some(full) = query_pronunciation.filter(|&p| expected(p)) {
+            if prefix_sequence_matches(recorded, query, full) {
+                return 0.52;
+            }
+        }
+    }
+    0.0
+}
+
+fn prefix_sequence_matches(short: &str, full: &str, pronunciation: Pronunciation) -> bool {
+    if full.len() <= short.len() || short.len() < pronunciation.count || pronunciation.count < 2 {
+        return false;
+    }
+    let short = short.as_bytes();
+    let mut reachable = [false; MAX_LEARNED_CODE_BYTES + 1];
+    reachable[0] = true;
+    let mut start = 0;
+    for end in pronunciation.ends[..pronunciation.count]
+        .iter()
+        .copied()
+        .map(usize::from)
+    {
+        let syllable = &full.as_bytes()[start..end];
+        start = end;
+        let mut next = [false; MAX_LEARNED_CODE_BYTES + 1];
+        for pos in 0..short.len() {
+            if reachable[pos] {
+                for n in 1..=syllable.len().min(short.len() - pos) {
+                    if syllable[..n] == short[pos..pos + n] {
+                        next[pos + n] = true;
+                    }
+                }
+            }
+        }
+        reachable = next;
+    }
+    reachable[short.len()]
 }
 
 fn query_aux_rime(aux: &mut Option<RimeEngine>, pinyin: &str, limit: usize) -> Vec<String> {
@@ -920,6 +1417,12 @@ fn query_aux_rime(aux: &mut Option<RimeEngine>, pinyin: &str, limit: usize) -> V
     out
 }
 
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis().try_into().unwrap_or(u64::MAX))
+}
+
 fn now_epoch_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -932,7 +1435,7 @@ fn compact(code: &str) -> String {
 
 fn learnable(text: &str) -> bool {
     let length = text.chars().count();
-    (1..=4).contains(&length)
+    (1..=MAX_HAN_CHARS).contains(&length)
         && text
             .chars()
             .all(|ch| ('\u{4e00}'..='\u{9fff}').contains(&ch))
@@ -951,5 +1454,78 @@ pub(crate) enum SessionError {
 impl From<EngineError> for SessionError {
     fn from(_: EngineError) -> Self {
         Self::Backend
+    }
+}
+
+#[cfg(test)]
+mod learning_rank_tests {
+    use super::*;
+
+    fn rec(count: u32, last_seen_ms: u64, corrections: u32) -> LearningMatch {
+        LearningMatch {
+            stats: LearnedStats {
+                count,
+                last_seen_ms,
+                corrections,
+            },
+            strength: 1.0,
+            preview: false,
+            preview_correction: false,
+        }
+    }
+
+    #[test]
+    fn frequency_saturates_and_decays_without_overriding_context() {
+        let now = 200 * DAY_MS;
+        let same_time = now - 120 * DAY_MS;
+        let large_prior = rec(u32::MAX, same_time, 0);
+        assert!(learning_score(large_prior, now) < 0.02);
+        assert!(learning_score(rec(u32::MAX, now, 0), now) <= 0.92);
+        assert_eq!(learning_score(rec(128, 0, 0), now), 0.0);
+    }
+
+    #[test]
+    fn repeated_exact_correction_remains_meaningful_days_after_reopen() {
+        let now = 200 * DAY_MS;
+        let correct = rec(3, now - 3 * DAY_MS, 1);
+        let competitor = rec(u32::MAX, now - 2 * DAY_MS, 0);
+        let recalled_base = 0.25;
+        assert!(
+            recalled_base + learning_score(correct, now) + repeated_preference(correct, now)
+                > base_for_position(0) + learning_score(competitor, now)
+        );
+        assert_eq!(repeated_preference(rec(2, now, 1), now), 0.0);
+        assert_eq!(repeated_preference(rec(32, now, 0), now), 0.0);
+        assert!(repeated_preference(correct, now + 70 * DAY_MS) < 0.05);
+    }
+
+    #[test]
+    fn aliases_require_whole_phrase_prefix_alignment_and_reverse_evidence() {
+        let strength = |record, query, chars, listed| {
+            alias_strength(
+                record,
+                Pronunciation::parse(record),
+                query,
+                Pronunciation::parse(query),
+                chars,
+                listed,
+            )
+        };
+        assert_eq!(strength("nihao", "nh", 2, false), 0.66);
+        assert_eq!(strength("nihao", "nih", 2, false), 0.66);
+        assert_eq!(strength("nh", "nihao", 2, true), 0.52);
+        assert_eq!(strength("nh", "nihao", 2, false), 0.0);
+        assert_eq!(strength("nihao", "nihai", 2, true), 0.0);
+        assert_eq!(strength("nihao", "ni", 2, true), 0.0);
+        assert_eq!(strength("nihao", "nih", 3, true), 0.0);
+    }
+
+    #[test]
+    fn accepts_long_bounded_phrases_without_broadening_code_shape() {
+        assert!(learning_key("nihao", &"词".repeat(MAX_HAN_CHARS)).is_some());
+        assert!(learning_key("nihao", &"词".repeat(MAX_HAN_CHARS + 1)).is_none());
+        assert!(learning_key("ni5hao", "词组").is_none());
+        assert!(learning_key("ni'hao", "词组").is_some());
+        assert!(learning_key(&"x".repeat(MAX_LEARNED_CODE_BYTES + 1), "词组").is_none());
     }
 }

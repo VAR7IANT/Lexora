@@ -49,6 +49,8 @@ pub struct FinalCandidate {
     pub native_index: Option<usize>,
     pub origin: CandidateOrigin,
     pub score: f32,
+    pub pinyin_match: f32,
+    pub context_lm_score: f32,
 }
 
 const RANK_CACHE_CAP: usize = 64;
@@ -219,6 +221,8 @@ impl IntelligencePipeline {
                     text: text.clone(),
                     native_index: Some(i),
                     origin: CandidateOrigin::NativeRime(i),
+                    pinyin_match: 0.0,
+                    context_lm_score: 0.0,
                     score: -(i as f32),
                 })
                 .collect();
@@ -747,6 +751,8 @@ impl IntelligencePipeline {
                     native_index,
                     origin: cand.origin,
                     score,
+                    pinyin_match: cand.pinyin_match,
+                    context_lm_score: cand.context_lm_score,
                 }
             })
             .collect();

@@ -423,7 +423,7 @@ void build_model(Ui& ui) {
     ui.check_btn = ui.controls.size() - 1;
     add_push(ui, ui.update_row, L"下载并安装", Kind::Push, Action::InstallUpdate, false);
     ui.install_btn = ui.controls.size() - 1;
-    r = add_row(ui, kAbout, RowKind::Setting, L"开发者模式", L"打字时在候选窗底部显示当前版本，方便确认装的是哪一版");
+    r = add_row(ui, kAbout, RowKind::Setting, L"开发者模式", L"在候选窗显示实际构建版本；普通输入框还可查看候选评分与学习状态，不写入诊断日志");
     add_toggle(ui, r, lexora_version::kDevModeSetting);
     add_row(ui, kAbout, RowKind::Setting, L"离线运行", L"输入法核心不含联网代码；仅在手动点击检查更新时访问 GitHub Release");
     add_row(ui, kAbout, RowKind::Setting, L"设置保存位置", L"当前用户注册表 HKCU\\Software\\Lexora\\Alpha");
@@ -1110,6 +1110,13 @@ void paint(Ui& ui, HDC target) {
                 break;
             case RowKind::LearnOverview: {
                 const int right = static_cast<int>(rc.right) - s(18);
+                if (!ui.learning.storage_available) {
+                    draw_line_text(dc, ui.heading, c.text, L"学习统计暂不可用",
+                                   RECT{left, rc.top + s(14), right, rc.top + s(38)});
+                    draw_ellipsis(dc, ui.sub, c.sub, L"本机学习数据未修改，可以稍后刷新。",
+                                  RECT{left, rc.top + s(38), right, rc.top + s(58)});
+                    break;
+                }
                 const std::wstring stats =
                     L"已学 " + std::to_wstring(ui.learning.entries.size()) + L" / " +
                     std::to_wstring(lexora_learning::kMaxEntries) + L" 个词条 · 累计选用 " +
@@ -1125,14 +1132,16 @@ void paint(Ui& ui, HDC target) {
             }
             case RowKind::LearnLog: {
                 const int right = static_cast<int>(rc.right) - s(18);
-                if (ui.learning.entries.empty()) {
+                if (!ui.learning.storage_available || ui.learning.entries.empty()) {
                     const bool priv = read_setting(L"Private") != 0;
                     const bool learn_on = read_setting(L"Learning") != 0;
                     const std::wstring empty_title =
-                        priv ? L"隐私模式已开启，已暂停记录学习日志"
+                        !ui.learning.storage_available ? L"学习记录暂无法读取"
+                        : priv ? L"隐私模式已开启，已暂停记录学习日志"
                              : (learn_on ? L"还没有学习记录" : L"词频学习当前已关闭");
                     const std::wstring empty_sub =
-                        priv ? L"关闭隐私模式后，在普通文本输入框中选词上屏会自动记录词条与了解程度。"
+                        !ui.learning.storage_available ? L"未修改或清空本机学习数据。可以稍后刷新。"
+                        : priv ? L"关闭隐私模式后，在普通文本输入框中选词上屏会自动记录词条与了解程度。"
                              : (learn_on
                                     ? L"在标记为普通文本的输入框里选词上屏后，这里会展示学到的词条、选用次数与了解程度。"
                                     : L"请在「隐私与学习」中开启「允许学习词频」；开启后仅在普通文本输入框中加密记录。");
@@ -1431,7 +1440,8 @@ void on_click(Ui& ui, size_t index) {
                 return;
             } else if (ctl.action == Action::RefreshLog) {
                 ui.learning = lexora_learning::load_summary();
-                ui.status = L"已刷新学习进度与学习日志。";
+                ui.status = ui.learning.storage_available ? L"已刷新学习进度与学习日志。"
+                                                             : L"学习记录暂无法读取，本机数据未修改。";
                 ui.status_page = ui.page;
                 layout(ui);
             } else if (ctl.action == Action::Clear) {

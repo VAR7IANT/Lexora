@@ -759,3 +759,293 @@ fn phrase_picked_piece_by_piece_is_learned_whole() {
         assert_eq!(lexora_close(session), 0);
     }
 }
+
+fn p0_test_session(intelligence: u32) -> u64 {
+    let path = shared_bundle().to_str().unwrap();
+    let mut session = 0;
+    assert_eq!(
+        unsafe { lexora_open(path.as_ptr(), path.len() as u32, &mut session) },
+        0
+    );
+    assert_eq!(lexora_set_scope(session, 1), 0);
+    assert_eq!(lexora_option(session, 1, 1), 0);
+    assert_eq!(lexora_option(session, 3, intelligence), 0);
+    session
+}
+
+fn learning_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
+fn hydrate_v2(session: u64, code: &str, word: &str, total: u32, ms: u64, corrections: u32) {
+    assert_eq!(
+        unsafe {
+            lexora_record_learned_v2(
+                session,
+                code.as_ptr(),
+                code.len() as u32,
+                word.as_ptr(),
+                word.len() as u32,
+                total,
+                ms,
+                corrections,
+            )
+        },
+        0
+    );
+}
+
+fn preview_v2(session: u64, code: &str, word: &str) {
+    assert_eq!(
+        unsafe {
+            lexora_preview_learned(
+                session,
+                code.as_ptr(),
+                code.len() as u32,
+                word.as_ptr(),
+                word.len() as u32,
+                1,
+            )
+        },
+        0
+    );
+}
+
+#[test]
+fn p0_recent_explicit_correction_beats_old_frequency_and_survives_reopen() {
+    let now = learning_epoch_ms();
+    let old = now - 180 * 24 * 60 * 60 * 1000;
+    for mode in [0, 1] {
+        let session = p0_test_session(mode);
+        hydrate_v2(session, "ni", "你", 1000, old, 0);
+        let state = type_code(session, "ni");
+        let before = candidates(session, state.candidate_count);
+        let alternative = before
+            .iter()
+            .position(|word| word == "呢")
+            .expect("fixture correction must be selectable");
+        assert_eq!(before.first().map(String::as_str), Some("你"));
+        assert_ne!(alternative, 0);
+        let selection = key(session, 8, alternative as u32);
+        assert_ne!(selection.flags & 4, 0);
+        assert_eq!(text(session, 3, 0), "呢");
+        assert_eq!(lexora_finish_commit(session, 0), 0);
+
+        // A host may acknowledge insertion while still withholding durable confirmation.
+        preview_v2(session, "ni", "呢");
+        let state = type_code(session, "ni");
+        let after_preview = candidates(session, state.candidate_count);
+        assert_eq!(after_preview.first().map(String::as_str), Some("呢"));
+        eprintln!("mode={mode} ni before={before:?} preview={after_preview:?}");
+        assert_eq!(lexora_reset(session), 0);
+        assert_eq!(lexora_cancel_learning_preview(session), 0);
+        type_code(session, "ni");
+        assert_eq!(
+            text(session, 2, 0),
+            "你",
+            "undo left a temporary preference"
+        );
+
+        hydrate_v2(session, "ni", "呢", 1, now, 1);
+        assert_eq!(lexora_reset(session), 0);
+        type_code(session, "ni");
+        assert_eq!(
+            text(session, 2, 0),
+            "呢",
+            "one confirmed selection must win"
+        );
+        assert_eq!(lexora_reset(session), 0);
+        assert_eq!(lexora_close(session), 0);
+
+        let reopened = p0_test_session(mode);
+        hydrate_v2(reopened, "ni", "你", 1000, old, 0);
+        hydrate_v2(reopened, "ni", "呢", 2, now, 2);
+        type_code(reopened, "ni");
+        assert_eq!(text(reopened, 2, 0), "呢");
+        let first_restore = p0_candidate_diagnostic(reopened, 0);
+        assert_eq!(lexora_reset(reopened), 0);
+
+        // Re-reading absolute DPAPI stats must not increase the underlying frequency.
+        hydrate_v2(reopened, "ni", "呢", 2, now, 2);
+        let state = type_code(reopened, "ni");
+        let after_restore = candidates(reopened, state.candidate_count);
+        assert_eq!(after_restore.first().map(String::as_str), Some("呢"));
+        let replay_restore = p0_candidate_diagnostic(reopened, 0);
+        let field = |s: &str| {
+            s.split_whitespace()
+                .find_map(|part| part.strip_prefix("learning="))
+                .unwrap()
+                .parse::<f32>()
+                .unwrap()
+        };
+        assert!(
+            (field(&first_restore) - field(&replay_restore)).abs() <= 0.002,
+            "replay changed frequency: {first_restore} / {replay_restore}"
+        );
+        eprintln!("mode={mode} ni after absolute restore={after_restore:?}");
+        assert_ne!(key(reopened, 8, 0).flags & 4, 0);
+        assert_eq!(text(reopened, 3, 0), "呢", "promotion corrupted selection");
+        assert_eq!(lexora_finish_commit(reopened, 0), 0);
+        assert_eq!(lexora_option(reopened, 2, 1), 0);
+        type_code(reopened, "ni");
+        assert_eq!(text(reopened, 2, 0), "你");
+        assert_eq!(lexora_reset(reopened), 0);
+        assert_eq!(lexora_option(reopened, 2, 0), 0);
+        assert_eq!(lexora_set_scope(reopened, 0), 0);
+        type_code(reopened, "ni");
+        assert_eq!(text(reopened, 2, 0), "你");
+        assert_eq!(lexora_close(reopened), 0);
+    }
+}
+
+#[test]
+fn p0_learning_recalls_long_confirmed_phrase_but_not_under_unrelated_input() {
+    let session = p0_test_session(1);
+    let code = "nihaoshijienihao";
+    let word = "你好世界你好";
+    let now = learning_epoch_ms();
+    hydrate_v2(session, code, word, 3, now, 3);
+    let state = type_code(session, code);
+    let list = candidates(session, state.candidate_count);
+    assert!(
+        list.iter().any(|item| item == word),
+        "confirmed six-character phrase missing after hydration: {list:?}"
+    );
+    assert_eq!(list.iter().filter(|item| *item == word).count(), 1);
+    assert_eq!(lexora_reset(session), 0);
+    let state = type_code(session, "pyhton");
+    let list = candidates(session, state.candidate_count);
+    assert_eq!(list.first().map(String::as_str), Some("python"));
+    assert!(!list.iter().any(|item| item == word));
+    assert_eq!(lexora_close(session), 0);
+}
+
+fn p0_candidate_diagnostic(session: u64, index: u32) -> String {
+    let mut count = 0;
+    let mut bytes = [0; 512];
+    // SAFETY: Length and output are independent writable buffers of the claimed sizes.
+    assert_eq!(
+        unsafe {
+            lexora_candidate_diagnostic(
+                session,
+                index,
+                bytes.as_mut_ptr(),
+                bytes.len() as u32,
+                &mut count,
+            )
+        },
+        0
+    );
+    std::str::from_utf8(&bytes[..count as usize])
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn p0_valid_partial_spelling_shares_learning_without_revealing_input() {
+    let now = learning_epoch_ms();
+    let session = p0_test_session(1);
+    hydrate_v2(session, "nihao", "你好", 3, now, 2);
+
+    for code in ["nh", "nih", "nihao"] {
+        let state = type_code(session, code);
+        let index = candidates(session, state.candidate_count)
+            .iter()
+            .position(|w| w == "你好")
+            .expect("legitimate abbreviation lost the learned phrase");
+        let diagnostic = p0_candidate_diagnostic(session, index as u32);
+        if code == "nihao" {
+            assert!(diagnostic.contains("match=1.00"), "{diagnostic}");
+        } else {
+            assert!(diagnostic.contains("match=0.66"), "{diagnostic}");
+        }
+        for label in [
+            "source=",
+            "base=",
+            "pinyin=",
+            "lm=",
+            "learning=",
+            "recency=",
+            "correction=",
+            "final=",
+        ] {
+            assert!(diagnostic.contains(label), "{diagnostic}");
+        }
+        assert!(!diagnostic.contains("你好"));
+        assert!(!diagnostic.contains("nihao"));
+        assert_eq!(lexora_reset(session), 0);
+    }
+
+    assert_eq!(lexora_option(session, 2, 1), 0);
+    type_code(session, "nihao");
+    let mut len = 99;
+    // SAFETY: A null output with zero capacity is the length-query form.
+    assert_eq!(
+        unsafe { lexora_candidate_diagnostic(session, 0, std::ptr::null_mut(), 0, &mut len) },
+        -5
+    );
+    assert_eq!(len, 0);
+    assert_eq!(lexora_close(session), 0);
+}
+
+// The production dictionary is deliberately not bundled into the test tree. Test with the
+// exact deployed assets and checked model from a release, never a user's private store.
+#[test]
+#[ignore = "requires verified release dictionary and offline model; see docs/learning-alpha6-acceptance.md"]
+fn p0_production_dictionary_reported_cases() {
+    let bundle = std::env::var("LEXORA_P0_RELEASE_RIME_BUNDLE").unwrap();
+    let model = std::env::var("LEXORA_P0_RELEASE_MODEL").unwrap();
+    let hash = std::env::var("LEXORA_P0_RELEASE_MODEL_SHA256").unwrap();
+    let mut id = 0;
+    assert_eq!(
+        unsafe { lexora_open(bundle.as_ptr(), bundle.len() as u32, &mut id) },
+        0
+    );
+    assert_eq!(lexora_set_scope(id, 1), 0);
+    assert_eq!(lexora_option(id, 1, 1), 0);
+    assert_eq!(
+        unsafe {
+            lexora_load_model(
+                id,
+                model.as_ptr(),
+                model.len() as u32,
+                hash.as_ptr(),
+                hash.len() as u32,
+            )
+        },
+        0
+    );
+    for (code, expected) in [("woyes", "我也是"), ("weism", "为什么")] {
+        let state = type_code(id, code);
+        let choices = candidates(id, state.candidate_count);
+        eprintln!("fresh {code}: {choices:?}");
+        assert_eq!(choices.first().map(String::as_str), Some(expected));
+        assert_eq!(lexora_reset(id), 0);
+    }
+    let now = learning_epoch_ms();
+    hydrate_v2(
+        id,
+        "nizhuangsha",
+        "你装傻",
+        500,
+        now - 180 * 24 * 60 * 60 * 1000,
+        0,
+    );
+    let state = type_code(id, "nizhuangsha");
+    let old = candidates(id, state.candidate_count);
+    assert_ne!(old.first().map(String::as_str), Some("你装啥"));
+    eprintln!("before correction nizhuangsha: {old:?}");
+    assert_eq!(lexora_reset(id), 0);
+    hydrate_v2(id, "nizhuangsha", "你装啥", 1, now, 1);
+    for code in ["nizhuangsha", "nizhs", "nzs"] {
+        let state = type_code(id, code);
+        let choices = candidates(id, state.candidate_count);
+        eprintln!("after confirmed correction {code}: {choices:?}");
+        assert_eq!(choices.first().map(String::as_str), Some("你装啥"));
+        assert_eq!(lexora_reset(id), 0);
+    }
+    assert_eq!(lexora_close(id), 0);
+}

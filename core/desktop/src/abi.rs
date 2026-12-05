@@ -19,6 +19,8 @@ const NO_TEXT: i32 = -5;
 const LIMIT: i32 = -6;
 const INTERNAL: i32 = -127;
 const MAX_SESSIONS: usize = 256;
+// Keep the public C header and the Rust Rime edit limit synchronized.
+const _: () = assert!(lexora_rime::MAX_INPUT_BYTES == 128);
 
 type Sessions = HashMap<u64, Arc<Mutex<Session>>>;
 static SESSIONS: LazyLock<Mutex<Sessions>> = LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -314,6 +316,124 @@ pub unsafe extern "C" fn lexora_record_learned(
         let text = unsafe { utf8(text, text_len, 1024) }?;
         with_session(id, |session| {
             session.record_learned(code, text, delta).map_err(error)?;
+            Ok(0)
+        })
+    })
+}
+
+/// Apply absolute data from the local, trusted learning store. Repeating the
+/// same hydration must not accumulate counts.
+///
+/// # Safety
+/// Both input ranges must remain valid and readable until return.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lexora_record_learned_v2(
+    id: u64,
+    code: *const u8,
+    code_len: u32,
+    text: *const u8,
+    text_len: u32,
+    count: u32,
+    last_seen_ms: u64,
+    corrections: u32,
+) -> i32 {
+    guard(|| {
+        if corrections > count {
+            return Err(INVALID);
+        }
+        let code = unsafe { utf8(code, code_len, 512) }?;
+        let text = unsafe { utf8(text, text_len, 1024) }?;
+        with_session(id, |session| {
+            session
+                .record_learned_v2(code, text, count, last_seen_ms, corrections)
+                .map_err(error)?;
+            Ok(0)
+        })
+    })
+}
+
+/// Start replacing persistent data from a fully decoded store snapshot. This
+/// deliberately leaves the in-flight composition and tentative edit intact.
+#[unsafe(no_mangle)]
+pub extern "C" fn lexora_replace_learning_snapshot(id: u64) -> i32 {
+    guard(|| {
+        with_session(id, |session| {
+            session.replace_learned_snapshot();
+            Ok(0)
+        })
+    })
+}
+
+/// Temporarily rank a confirmed insertion while its undo window remains open.
+/// This never updates the durable store.
+///
+/// # Safety
+/// Both input ranges must remain valid and readable until return.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lexora_preview_learned(
+    id: u64,
+    code: *const u8,
+    code_len: u32,
+    text: *const u8,
+    text_len: u32,
+    correction: u32,
+) -> i32 {
+    guard(|| {
+        if correction > 1 {
+            return Err(INVALID);
+        }
+        let code = unsafe { utf8(code, code_len, 512) }?;
+        let text = unsafe { utf8(text, text_len, 1024) }?;
+        with_session(id, |session| {
+            session
+                .preview_learned(code, text, correction == 1)
+                .map_err(error)?;
+            Ok(0)
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lexora_cancel_learning_preview(id: u64) -> i32 {
+    guard(|| {
+        with_session(id, |session| {
+            session.cancel_learning_preview();
+            Ok(0)
+        })
+    })
+}
+
+/// Report only a source label and score components. Do not include the
+/// candidate text, typed code or context. Private scopes produce NO_TEXT.
+///
+/// # Safety
+/// `length` is writable and aligned. For nonzero capacity `out` is writable
+/// for that many bytes, and the two output ranges do not overlap.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lexora_candidate_diagnostic(
+    id: u64,
+    index: u32,
+    out: *mut u8,
+    capacity: u32,
+    length: *mut u32,
+) -> i32 {
+    guard(|| {
+        if length.is_null() || (out.is_null() && capacity != 0) {
+            return Err(INVALID);
+        }
+        unsafe { length.write(0) };
+        with_session(id, |session| {
+            let explanation = session
+                .candidate_diagnostic(index as usize)
+                .ok_or(NO_TEXT)?;
+            let len = u32::try_from(explanation.len()).map_err(|_| LIMIT)?;
+            unsafe { length.write(len) };
+            if capacity < len {
+                return Err(BUFFER);
+            }
+            if len != 0 {
+                unsafe { std::ptr::copy_nonoverlapping(explanation.as_ptr(), out, len as usize) };
+            }
             Ok(0)
         })
     })
