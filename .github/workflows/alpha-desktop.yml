@@ -4,6 +4,12 @@ on:
     types: [opened, synchronize, reopened, labeled]
     paths: ['core/desktop/**', 'core/rime/**', 'clients/windows/**', 'clients/macos/**', 'dictionaries/rime/**', 'Cargo.*', '.github/workflows/alpha-desktop.yml']
   workflow_dispatch:
+    inputs:
+      model_release:
+        description: 'Release tag containing lexora-context-lm-v2.lxmd (SHA-256 verified by build.ps1)'
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
@@ -11,6 +17,7 @@ permissions:
 jobs:
   windows:
     name: Windows x64 安装及离线组字
+    if: github.event_name != 'workflow_dispatch' || inputs.model_release == ''
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
@@ -20,6 +27,41 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - shell: pwsh
         run: ./clients/windows/build.ps1 -BuildRoot "$env:RUNNER_TEMP\lexora-alpha" -Smoke
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: lexora-alpha-windows-x64
+          path: ${{ runner.temp }}/lexora-alpha/release/
+          if-no-files-found: error
+
+  release-windows:
+    name: Windows x64 发布包（含离线模型）
+    if: github.event_name == 'workflow_dispatch' && inputs.model_release != ''
+    runs-on: windows-2025
+    timeout-minutes: 30
+    # GitHub requires write access to READ assets belonging to an unpublished draft.
+    # This job is manual-only; ordinary PR builds retain contents: read above.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: 获取发布用离线模型
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          MODEL_RELEASE: ${{ inputs.model_release }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $modelDir = Join-Path $env:RUNNER_TEMP 'lexora-release-model'
+          New-Item -ItemType Directory -Path $modelDir | Out-Null
+          gh release download $env:MODEL_RELEASE --repo $env:GH_REPO --pattern lexora-context-lm-v2.lxmd --dir $modelDir
+          if ($LASTEXITCODE -ne 0) { throw 'Release model download failed' }
+          if (!(Test-Path -LiteralPath "$modelDir\lexora-context-lm-v2.lxmd" -PathType Leaf)) { throw 'Release model missing' }
+      - shell: pwsh
+        run: ./clients/windows/build.ps1 -BuildRoot "$env:RUNNER_TEMP\lexora-alpha" -ModelPath "$env:RUNNER_TEMP\lexora-release-model\lexora-context-lm-v2.lxmd" -Smoke
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: lexora-alpha-windows-x64

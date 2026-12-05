@@ -555,6 +555,8 @@ impl Session {
             );
         }
 
+        // Learned choices must survive the final English/Chinese merge as well.
+        promote_learned_candidates(&mut final_list, frequencies.as_ref(), &manual_words);
         self.remaining = final_list.len();
         self.cached_ranked = final_list;
         self.candidates = self
@@ -640,6 +642,11 @@ impl Session {
             }
         }
         candidates.extend(native_iter);
+        promote_learned_candidates(
+            &mut candidates,
+            frequencies,
+            manual.map(Vec::as_slice).unwrap_or(&[]),
+        );
         self.remaining = candidates.len();
         self.candidates = candidates
             .into_iter()
@@ -806,6 +813,30 @@ impl Session {
             _ => None,
         }
     }
+}
+
+// Stable final priority: explicit user words, learned choices for this code, then
+// the existing merged order. Keep candidate identities/native indices unchanged.
+fn promote_learned_candidates(
+    candidates: &mut [Candidate],
+    frequencies: Option<&HashMap<String, u32>>,
+    manual_words: &[String],
+) {
+    let Some(counts) = frequencies else {
+        return;
+    };
+    candidates.sort_by_cached_key(|candidate| {
+        let manual = manual_words.contains(&candidate.text);
+        let count = if manual {
+            0
+        } else {
+            counts
+                .get(&canonical_frequency_key(&candidate.text))
+                .copied()
+                .unwrap_or(0)
+        };
+        (!manual, std::cmp::Reverse(count))
+    });
 }
 
 fn query_aux_rime(aux: &mut Option<RimeEngine>, pinyin: &str, limit: usize) -> Vec<String> {

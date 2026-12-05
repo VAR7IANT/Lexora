@@ -166,8 +166,8 @@ fn abi_composes_and_applies_learning_only_after_opt_in_and_insertion() {
     assert_eq!(lexora_option(session, 2, 0), 0);
     assert_eq!(lexora_clear_learning(session), 0);
 
-    // Unrecognized identifiers must not enter learning through hydration either.
-    let untrusted = b"qwertyuiopasdf";
+    // Non-word identifiers must not enter learning through hydration either.
+    let untrusted = b"hello123";
     assert_ne!(
         unsafe {
             lexora_record_learned(
@@ -478,5 +478,210 @@ fn long_running_stability_and_isolation_stress_test() {
     // Session remains completely healthy after stress cycles
     type_code(session, "nihao");
     assert_eq!(text(session, 2, 0), "你好");
+    assert_eq!(lexora_close(session), 0);
+}
+
+#[test]
+fn learned_chinese_beats_english_corrections_for_the_same_code() {
+    let path = shared_bundle().to_str().unwrap();
+    for intelligence in [1, 0] {
+        let mut session = 0;
+        assert_eq!(
+            unsafe { lexora_open(path.as_ptr(), path.len() as u32, &mut session) },
+            0
+        );
+        assert_eq!(lexora_set_scope(session, 1), 0);
+        assert_eq!(lexora_option(session, 1, 1), 0);
+        assert_eq!(lexora_option(session, 3, intelligence), 0);
+
+        let state = type_code(session, "kend");
+        let baseline: Vec<_> = (0..state.candidate_count)
+            .map(|i| text(session, 2, i))
+            .collect();
+        eprintln!("intelligence={intelligence}, before learning: {baseline:?}");
+        assert_ne!(text(session, 2, 0), "肯定");
+        assert!(
+            baseline.iter().any(|w| w == "肯定"),
+            "Chinese candidate missing: {baseline:?}"
+        );
+
+        // Four accepted selections follow the actual event/commit acknowledgement path.
+        for _ in 0..4 {
+            let index = (0..5).find(|&i| text(session, 2, i) == "肯定").unwrap();
+            assert_eq!(key(session, 8, index).flags & 4, 4);
+            assert_eq!(text(session, 3, 0), "肯定");
+            assert_eq!(lexora_finish_commit(session, 1), 0);
+            type_code(session, "kend");
+            assert_eq!(
+                text(session, 2, 0),
+                "肯定",
+                "one confirmed selection should already affect the next query"
+            );
+        }
+        assert_eq!(
+            text(session, 2, 0),
+            "肯定",
+            "learned Chinese must outrank English corrections (intelligence={intelligence})"
+        );
+        assert_eq!(key(session, 4, 0).flags & 4, 4);
+        assert_eq!(
+            text(session, 3, 0),
+            "肯定",
+            "display order must preserve native selection indices"
+        );
+        assert_eq!(lexora_finish_commit(session, 1), 0);
+
+        // A different code still uses its original English correction.
+        type_code(session, "pyhton");
+        assert_eq!(text(session, 2, 0), "python");
+        assert_eq!(lexora_reset(session), 0);
+
+        // Learning is ignored in private and unknown fields, and restored on return.
+        assert_eq!(lexora_option(session, 2, 1), 0);
+        type_code(session, "kend");
+        assert_ne!(text(session, 2, 0), "肯定");
+        assert_eq!(lexora_option(session, 2, 0), 0);
+        assert_eq!(lexora_set_scope(session, 0), 0);
+        type_code(session, "kend");
+        assert_ne!(text(session, 2, 0), "肯定");
+        assert_eq!(lexora_set_scope(session, 1), 0);
+        type_code(session, "kend");
+        assert_eq!(text(session, 2, 0), "肯定");
+
+        assert_eq!(lexora_clear_learning(session), 0);
+        type_code(session, "kend");
+        assert_eq!(text(session, 2, 0), baseline[0]);
+        assert_eq!(lexora_reset(session), 0);
+        let state = type_code(session, "kend");
+        let index = (0..state.candidate_count)
+            .find(|&i| text(session, 2, i) == "肯定")
+            .unwrap();
+        key(session, 8, index);
+        assert_eq!(lexora_finish_commit(session, 0), 0);
+        type_code(session, "kend");
+        assert_eq!(
+            text(session, 2, 0),
+            baseline[0],
+            "rejected commits must not change priority"
+        );
+        assert_eq!(lexora_reset(session), 0);
+        // Existing persisted records must receive the same priority after hydration.
+        let (code, word) = ("kend", "肯定");
+        assert_eq!(
+            unsafe {
+                lexora_record_learned(
+                    session,
+                    code.as_ptr(),
+                    code.len() as u32,
+                    word.as_ptr(),
+                    word.len() as u32,
+                    5,
+                )
+            },
+            0
+        );
+        type_code(session, code);
+        assert_eq!(text(session, 2, 0), word);
+        if lexora_would_handle(session, 7, 0) == 1 {
+            key(session, 7, 0);
+            key(session, 6, 0);
+            assert_eq!(
+                text(session, 2, 0),
+                word,
+                "paging must preserve the learned order"
+            );
+        }
+        assert_eq!(lexora_reset(session), 0);
+        let manual = "手动词";
+        assert_eq!(
+            unsafe {
+                lexora_add_word(
+                    session,
+                    code.as_ptr(),
+                    code.len() as u32,
+                    manual.as_ptr(),
+                    manual.len() as u32,
+                )
+            },
+            0
+        );
+        type_code(session, code);
+        assert_eq!(
+            text(session, 2, 0),
+            manual,
+            "explicit user words retain priority"
+        );
+        assert_eq!(text(session, 2, 1), word);
+        assert_eq!(lexora_close(session), 0);
+    }
+}
+
+#[test]
+fn custom_english_learning_survives_confirmation_and_hydration() {
+    let path = shared_bundle().to_str().unwrap();
+    let mut session = 0;
+    assert_eq!(
+        unsafe { lexora_open(path.as_ptr(), path.len() as u32, &mut session) },
+        0
+    );
+    assert_eq!(lexora_set_scope(session, 1), 0);
+    assert_eq!(lexora_option(session, 1, 1), 0);
+    // User-entered custom words need not exist in the built-in English lexicon.
+    for word in ["nodeseek", "lexoraword"] {
+        assert_eq!(lexora_reset(session), 0);
+        type_code(session, word);
+        key(session, 5, 0);
+        assert_eq!(text(session, 3, 0), word);
+        assert_eq!(lexora_finish_commit(session, 0), 0);
+        let prefix = &word[..word.len() - 2];
+        type_code(session, prefix);
+        assert_ne!(
+            text(session, 2, 0),
+            word,
+            "rejected custom word was learned"
+        );
+        assert_eq!(lexora_reset(session), 0);
+        type_code(session, word);
+        key(session, 5, 0);
+        assert_eq!(lexora_finish_commit(session, 1), 0);
+        type_code(session, prefix);
+        assert_eq!(
+            text(session, 2, 0),
+            word,
+            "accepted custom English word was not learned"
+        );
+        assert_eq!(lexora_reset(session), 0);
+        assert_eq!(lexora_option(session, 2, 1), 0);
+        type_code(session, prefix);
+        assert_ne!(text(session, 2, 0), word);
+        assert_eq!(lexora_option(session, 2, 0), 0);
+    }
+    type_code(session, "nodseek");
+    assert_eq!(
+        text(session, 2, 0),
+        "nodeseek",
+        "learned English typo correction lost"
+    );
+    assert_eq!(lexora_clear_learning(session), 0);
+    let word = "nodeseek";
+    assert_eq!(
+        unsafe {
+            lexora_record_learned(
+                session,
+                word.as_ptr(),
+                word.len() as u32,
+                word.as_ptr(),
+                word.len() as u32,
+                5,
+            )
+        },
+        0
+    );
+    type_code(session, "nodes");
+    assert_eq!(
+        text(session, 2, 0),
+        word,
+        "persisted custom words must hydrate after restart"
+    );
     assert_eq!(lexora_close(session), 0);
 }
