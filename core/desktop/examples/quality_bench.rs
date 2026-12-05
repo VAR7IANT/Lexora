@@ -173,18 +173,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut model_load_ms = 0.0f64;
     if let Some(mpath) = &model_path {
         let mstart = Instant::now();
-        let sha_bytes = model_sha.as_deref().unwrap_or("");
+        let resolved_sha = match &model_sha {
+            Some(s) if !s.is_empty() => s.clone(),
+            _ => lexora_intelligence::model::compute_file_sha256(Path::new(mpath))
+                .map_err(|e| format!("Failed to hash LXMD model {mpath}: {e}"))?,
+        };
         let rc = unsafe {
             lexora_load_model(
                 id,
                 mpath.as_ptr(),
                 u32::try_from(mpath.len())?,
-                if sha_bytes.is_empty() {
-                    std::ptr::null()
-                } else {
-                    sha_bytes.as_ptr()
-                },
-                u32::try_from(sha_bytes.len())?,
+                resolved_sha.as_ptr(),
+                u32::try_from(resolved_sha.len())?,
             )
         };
         if rc != 0 {

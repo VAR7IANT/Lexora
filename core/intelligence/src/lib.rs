@@ -77,6 +77,18 @@ impl IntelligencePipeline {
         }
     }
 
+    /// Loads an `LXMD v1` offline model bundle with mandatory 64-hex SHA-256 verification.
+    pub fn load_model_file_verified(
+        &mut self,
+        path: &Path,
+        expected_sha256: &str,
+    ) -> Result<(), ModelError> {
+        let bundle = LoadedModelBundle::load_file_verified(path, expected_sha256)?;
+        self.model = Some(bundle);
+        self.prefix_cache = None;
+        Ok(())
+    }
+
     /// Loads an `LXMD v1` offline model bundle with optional SHA-256 verification.
     /// On failure, leaves `self.model` unchanged (or `None`) so input falls back seamlessly.
     pub fn load_model_file(

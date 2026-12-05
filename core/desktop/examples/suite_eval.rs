@@ -38,13 +38,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     lexora_set_scope(id, 1);
 
     if let Some(mp) = model_path {
+        let sha = lexora_intelligence::model::compute_file_sha256(Path::new(mp))
+            .map_err(|e| format!("Failed to hash {mp}: {e}"))?;
         let rc = unsafe {
             lexora_load_model(
                 id,
                 mp.as_ptr(),
                 u32::try_from(mp.len())?,
-                std::ptr::null(),
-                0,
+                sha.as_ptr(),
+                u32::try_from(sha.len())?,
             )
         };
         if rc != 0 {

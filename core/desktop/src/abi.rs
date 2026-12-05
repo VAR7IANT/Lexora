@@ -88,6 +88,17 @@ pub unsafe extern "C" fn lexora_open(path: *const u8, length: u32, id: *mut u64)
         // SAFETY: See the ABI pointer contract.
         unsafe { id.write(0) };
         let path = unsafe { utf8(path, length, 32767) }?;
+        {
+            let sessions = SESSIONS.lock().map_err(|_| INTERNAL)?;
+            if sessions.len() >= MAX_SESSIONS {
+                return Err(LIMIT);
+            }
+        }
+        // Build Rime engines outside the global SESSIONS mutex to prevent lock-order
+        // inversion with RIME_LOCK and avoid blocking active input sessions during open.
+        let bundle_path = Path::new(path);
+        let engine = RimeEngine::new(bundle_path).map_err(|_| BACKEND)?;
+        let aux_engine = RimeEngine::new(bundle_path).ok();
         let mut sessions = SESSIONS.lock().map_err(|_| INTERNAL)?;
         if sessions.len() >= MAX_SESSIONS {
             return Err(LIMIT);
@@ -95,9 +106,6 @@ pub unsafe extern "C" fn lexora_open(path: *const u8, length: u32, id: *mut u64)
         // The registry lock also serializes ID allocation.
         let sequence = NEXT_SESSION.load(Ordering::Relaxed);
         NEXT_SESSION.store(sequence.checked_add(1).ok_or(LIMIT)?, Ordering::Relaxed);
-        let bundle_path = Path::new(path);
-        let engine = RimeEngine::new(bundle_path).map_err(|_| BACKEND)?;
-        let aux_engine = RimeEngine::new(bundle_path).ok();
         sessions.insert(
             sequence,
             Arc::new(Mutex::new(Session::new(engine, aux_engine))),
@@ -309,13 +317,12 @@ pub unsafe extern "C" fn lexora_record_learned(
     })
 }
 
-/// Loads a verified offline `LXMD v1` model into the session.
-/// On failure (missing, corrupt, hash mismatch), returns an error while leaving
-/// existing input functionality unaffected (automatic fallback).
+/// Loads a verified offline `LXMD v1` model into the session with **mandatory** 64-hex SHA-256.
+/// On failure (missing, corrupt, missing/invalid hash, hash mismatch), returns an error while
+/// leaving existing input functionality unaffected (automatic fallback).
 ///
 /// # Safety
-/// `path` is readable for `path_len` bytes. When `sha256_len > 0`, `sha256` is
-/// readable for `sha256_len` bytes.
+/// `path` is readable for `path_len` bytes, and `sha256` is readable for `sha256_len` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lexora_load_model(
     id: u64,
@@ -326,14 +333,13 @@ pub unsafe extern "C" fn lexora_load_model(
 ) -> i32 {
     guard(|| {
         let path = unsafe { utf8(path, path_len, 32767) }?;
-        let expected_sha = if sha256_len == 0 || sha256.is_null() {
-            None
-        } else {
-            Some(unsafe { utf8(sha256, sha256_len, 128) }?)
-        };
+        if sha256.is_null() || sha256_len != 64 {
+            return Err(INVALID);
+        }
+        let expected_sha = unsafe { utf8(sha256, sha256_len, 64) }?;
         with_session(id, |session| {
             session
-                .load_model(Path::new(path), expected_sha)
+                .load_model_verified(Path::new(path), expected_sha)
                 .map_err(error)?;
             Ok(0)
         })

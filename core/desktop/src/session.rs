@@ -58,6 +58,7 @@ impl Key {
     }
 }
 
+#[derive(Clone)]
 struct Candidate {
     text: String,
     native_index: Option<usize>,
@@ -76,6 +77,7 @@ pub(crate) struct Session {
     page: usize,
     remaining: usize,
     segment_selected: bool,
+    cached_ranked: Vec<Candidate>,
     candidates: Vec<Candidate>,
     next_predictions: Vec<String>,
     commit: Option<String>,
@@ -101,6 +103,7 @@ impl Session {
             page: 0,
             remaining: 0,
             segment_selected: false,
+            cached_ranked: Vec::new(),
             candidates: Vec::new(),
             next_predictions: Vec::new(),
             commit: None,
@@ -175,13 +178,13 @@ impl Session {
         self.intelligence.config.neural_model = enabled;
     }
 
-    pub(crate) fn load_model(
+    pub(crate) fn load_model_verified(
         &mut self,
         path: &Path,
-        expected_sha256: Option<&str>,
+        expected_sha256: &str,
     ) -> Result<(), SessionError> {
         self.intelligence
-            .load_model_file(path, expected_sha256)
+            .load_model_file_verified(path, expected_sha256)
             .map_err(|_| SessionError::BadArgument)
     }
 
@@ -207,52 +210,7 @@ impl Session {
         text: &str,
         delta: u32,
     ) -> Result<(), SessionError> {
-        if delta == 0 {
-            return Err(SessionError::BadArgument);
-        }
-        if learnable_english(text) {
-            let word = text.to_ascii_lowercase();
-            if let Some(count) = self.english_frequencies.get_mut(&word) {
-                *count = count.saturating_add(delta);
-            } else if self.learned_count < MAX_LEARNED {
-                self.english_frequencies.insert(word, delta);
-                self.learned_count += 1;
-            }
-            return Ok(());
-        }
-        if learnable(text) {
-            let code = compact(code);
-            if code.is_empty() {
-                return Err(SessionError::BadArgument);
-            }
-            let canon = canonical_frequency_key(text);
-            if let Some(count) = self
-                .frequencies
-                .get_mut(&code)
-                .and_then(|words| words.get_mut(&canon))
-            {
-                *count = count.saturating_add(delta);
-            } else if self.learned_count < MAX_LEARNED {
-                self.frequencies
-                    .entry(code.clone())
-                    .or_default()
-                    .insert(canon.clone(), delta);
-                self.learned_count += 1;
-            }
-            let normal_ctx = InputContext::new(FieldKind::Normal, false);
-            self.intelligence.personal.record_direct(
-                &normal_ctx,
-                &code,
-                &canon,
-                delta,
-                false,
-                None,
-                None,
-                now_epoch_secs(),
-            );
-            return Ok(());
-        }
-        Err(SessionError::BadArgument)
+        self.record_learned_internal(code, text, delta, false)
     }
 
     pub(crate) fn add_word(&mut self, code: &str, text: &str) -> Result<(), SessionError> {
@@ -277,6 +235,7 @@ impl Session {
         self.engine.reset();
         self.raw.clear();
         self.preedit.clear();
+        self.cached_ranked.clear();
         self.candidates.clear();
         self.page = 0;
         self.remaining = 0;
@@ -351,11 +310,11 @@ impl Session {
             Key::Choose(index) => self.select(index)?,
             Key::Previous => {
                 self.page -= 1;
-                self.read_page()?;
+                self.slice_or_read_page()?;
             }
             Key::Next => {
                 self.page += 1;
-                self.read_page()?;
+                self.slice_or_read_page()?;
             }
         }
         Ok(true)
@@ -400,11 +359,31 @@ impl Session {
         Ok(())
     }
 
+    fn slice_or_read_page(&mut self) -> Result<(), EngineError> {
+        if !self.segment_selected
+            && self.intelligence.config.enabled
+            && !self.cached_ranked.is_empty()
+        {
+            let offset = self.page * PAGE_SIZE;
+            self.remaining = self.cached_ranked.len();
+            self.candidates = self
+                .cached_ranked
+                .iter()
+                .skip(offset)
+                .take(PAGE_SIZE)
+                .cloned()
+                .collect();
+            return Ok(());
+        }
+        self.read_page()
+    }
+
     fn read_page(&mut self) -> Result<(), EngineError> {
         let offset = self.page * PAGE_SIZE;
 
         // During partial segmented selection, strictly preserve native Rime behavior!
         if self.segment_selected || !self.intelligence.config.enabled {
+            self.cached_ranked.clear();
             return self.read_page_legacy(offset);
         }
 
@@ -542,10 +521,13 @@ impl Session {
         }
 
         self.remaining = final_list.len();
-        self.candidates = final_list
-            .into_iter()
+        self.cached_ranked = final_list;
+        self.candidates = self
+            .cached_ranked
+            .iter()
             .skip(offset)
             .take(PAGE_SIZE)
+            .cloned()
             .collect();
         Ok(())
     }
@@ -672,7 +654,9 @@ impl Session {
     }
 
     fn select(&mut self, index: usize) -> Result<(), EngineError> {
-        let chosen = &self.candidates[index];
+        let Some(chosen) = self.candidates.get(index) else {
+            return Ok(());
+        };
         let was_non_top1 = self.page > 0 || index > 0;
         let eligible = self.learning
             && self.personalize()
@@ -709,21 +693,63 @@ impl Session {
         self.commit = None;
         if let Some((code, text, was_non_top1)) = self.pending_learning.take().filter(|_| inserted)
         {
-            let _ = self.record_learned(&code, &text, 1);
-            if was_non_top1 && learnable(&text) {
-                let ctx = self.input_context();
-                self.intelligence.personal.record_direct(
-                    &ctx,
-                    &code,
-                    &canonical_frequency_key(&text),
-                    1,
-                    true,
-                    None,
-                    None,
-                    now_epoch_secs(),
-                );
-            }
+            let _ = self.record_learned_internal(&code, &text, 1, was_non_top1);
         }
+    }
+
+    fn record_learned_internal(
+        &mut self,
+        code: &str,
+        text: &str,
+        delta: u32,
+        is_correction: bool,
+    ) -> Result<(), SessionError> {
+        if delta == 0 {
+            return Err(SessionError::BadArgument);
+        }
+        if learnable_english(text) {
+            let word = text.to_ascii_lowercase();
+            if let Some(count) = self.english_frequencies.get_mut(&word) {
+                *count = count.saturating_add(delta);
+            } else if self.learned_count < MAX_LEARNED {
+                self.english_frequencies.insert(word, delta);
+                self.learned_count += 1;
+            }
+            return Ok(());
+        }
+        if learnable(text) {
+            let code = compact(code);
+            if code.is_empty() {
+                return Err(SessionError::BadArgument);
+            }
+            let canon = canonical_frequency_key(text);
+            if let Some(count) = self
+                .frequencies
+                .get_mut(&code)
+                .and_then(|words| words.get_mut(&canon))
+            {
+                *count = count.saturating_add(delta);
+            } else if self.learned_count < MAX_LEARNED {
+                self.frequencies
+                    .entry(code.clone())
+                    .or_default()
+                    .insert(canon.clone(), delta);
+                self.learned_count += 1;
+            }
+            let normal_ctx = InputContext::new(FieldKind::Normal, false);
+            self.intelligence.personal.record_direct(
+                &normal_ctx,
+                &code,
+                &canon,
+                delta,
+                is_correction,
+                None,
+                None,
+                now_epoch_secs(),
+            );
+            return Ok(());
+        }
+        Err(SessionError::BadArgument)
     }
 
     pub(crate) fn snapshot(&self, handled: bool) -> (u32, usize, usize) {

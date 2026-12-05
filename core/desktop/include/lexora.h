@@ -64,8 +64,8 @@ int32_t lexora_add_word(uint64_t id, const uint8_t *code, uint32_t code_len,
    Applied only in regular text fields when privacy mode is off. */
 int32_t lexora_record_learned(uint64_t id, const uint8_t *code, uint32_t code_len,
                               const uint8_t *text, uint32_t text_len, uint32_t delta);
-/* Load an offline LXMD v1 model with optional hex SHA-256 verification.
-   Failures leave native Rime composition intact. */
+/* Load an offline LXMD v1 model with mandatory 64-hex SHA-256 verification.
+   Null/empty/mismatched hashes are rejected; failures leave native Rime intact. */
 int32_t lexora_load_model(uint64_t id, const uint8_t *path, uint32_t path_len,
                           const uint8_t *sha256, uint32_t sha256_len);
 /* Provide volatile in-memory preceding text for contextual reranking and next-word

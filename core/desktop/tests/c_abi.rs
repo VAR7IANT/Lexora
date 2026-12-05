@@ -271,11 +271,12 @@ fn intelligence_features_toggles_context_and_corrupt_model_fallback() {
     );
     assert_eq!(lexora_set_scope(session, 1), 0);
 
-    // 1. Corrupt / missing model MUST fail safely and NEVER break input
+    // 1. Missing/empty SHA-256 and corrupt / tampered model MUST fail safely and NEVER break input
     let bad_model = temp.path().join("corrupt.lxmd");
     std::fs::write(&bad_model, b"NOT_VALID_LXMD_DATA").unwrap();
     let bad_str = bad_model.to_str().unwrap();
-    assert_ne!(
+    // Reject NULL SHA-256 (mandatory integrity verification)
+    assert_eq!(
         unsafe {
             lexora_load_model(
                 session,
@@ -283,6 +284,40 @@ fn intelligence_features_toggles_context_and_corrupt_model_fallback() {
                 bad_str.len() as u32,
                 std::ptr::null(),
                 0,
+            )
+        },
+        -1
+    );
+    // Reject mismatched 64-hex SHA-256
+    let wrong_sha = "0".repeat(64);
+    assert_ne!(
+        unsafe {
+            lexora_load_model(
+                session,
+                bad_str.as_ptr(),
+                bad_str.len() as u32,
+                wrong_sha.as_ptr(),
+                wrong_sha.len() as u32,
+            )
+        },
+        0
+    );
+    // Valid empty LXMD header with exact SHA-256 succeeds cleanly
+    let mut valid_hdr = vec![0u8; 32];
+    valid_hdr[0..4].copy_from_slice(b"LXMD");
+    valid_hdr[4..8].copy_from_slice(&1u32.to_le_bytes());
+    let ok_model = temp.path().join("valid_hdr.lxmd");
+    std::fs::write(&ok_model, &valid_hdr).unwrap();
+    let ok_sha = lexora_intelligence::model::compute_file_sha256(&ok_model).unwrap();
+    let ok_str = ok_model.to_str().unwrap();
+    assert_eq!(
+        unsafe {
+            lexora_load_model(
+                session,
+                ok_str.as_ptr(),
+                ok_str.len() as u32,
+                ok_sha.as_ptr(),
+                ok_sha.len() as u32,
             )
         },
         0

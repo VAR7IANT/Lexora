@@ -19,8 +19,13 @@ const MAGIC: &[u8; 4] = b"LXMD";
 const VERSION: u32 = 1;
 const MAX_MODEL_BYTES: usize = 64 * 1024 * 1024; // 64 MiB hard cap
 const MAX_VOCAB: usize = 65_536;
-const MAX_DIM: usize = 1024;
+const MAX_DIM: usize = 4096;
 const MAX_LAYERS: usize = 12;
+const MAX_SEQ: usize = 512;
+const MAX_SECTIONS: usize = 1024;
+const MAX_UNIGRAMS: usize = 200_000;
+const MAX_BIGRAMS: usize = 200_000;
+const MAX_TOKEN_BYTES: usize = 256;
 
 pub const MODEL_TYPE_GRU: u32 = 1;
 pub const MODEL_TYPE_TRANSFORMER: u32 = 2;
@@ -128,13 +133,26 @@ impl MatrixI8 {
     #[inline]
     pub fn matvec_add(&self, x: &[f32], bias: Option<&[f32]>, out: &mut [f32]) {
         let cols = self.cols;
+        if cols == 0
+            || cols > MAX_DIM
+            || x.len() < cols
+            || out.len() < self.rows
+            || bias.is_some_and(|b| b.len() < self.rows)
+        {
+            for v in out.iter_mut().take(self.rows) {
+                *v = 0.0;
+            }
+            return;
+        }
         let mut x_max = 0.0f32;
         for &v in x.iter().take(cols) {
-            x_max = x_max.max(v.abs());
+            if v.is_finite() {
+                x_max = x_max.max(v.abs());
+            }
         }
         if x_max <= 1e-12 {
-            for r in 0..self.rows {
-                out[r] = bias.map_or(0.0, |bs| bs[r]);
+            for (r, dst) in out.iter_mut().enumerate().take(self.rows) {
+                *dst = bias.map_or(0.0, |bs| bs[r]);
             }
             return;
         }
@@ -142,12 +160,17 @@ impl MatrixI8 {
         let inv_x = 1.0 / x_scale;
         let mut xq = [0i32; MAX_DIM];
         for (dst, &v) in xq.iter_mut().zip(x.iter()).take(cols) {
-            *dst = (v * inv_x).round().clamp(-127.0, 127.0) as i32;
+            let clamped = if v.is_finite() {
+                (v * inv_x).round().clamp(-127.0, 127.0) as i32
+            } else {
+                0
+            };
+            *dst = clamped;
         }
         let xq_slice = &xq[..cols];
         let chunks = cols / 8;
         let rem_start = chunks * 8;
-        for r in 0..self.rows {
+        for (r, dst) in out.iter_mut().enumerate().take(self.rows) {
             let row = &self.data[r * cols..(r + 1) * cols];
             let mut acc0 = 0i32;
             let mut acc1 = 0i32;
@@ -168,7 +191,7 @@ impl MatrixI8 {
                 acc += (row[k] as i32) * xq_slice[k];
             }
             let b = bias.map_or(0.0, |bs| bs[r]);
-            out[r] = (acc as f32) * (self.scales[r] * x_scale) + b;
+            *dst = (acc as f32) * (self.scales[r] * x_scale) + b;
         }
     }
 }
@@ -786,10 +809,20 @@ impl ContextTransformerModel {
 }
 
 impl LoadedModelBundle {
+    /// Loads and validates an LXMD v1 binary model with **mandatory** 64-hex SHA-256 verification.
+    /// Production and C ABI callers MUST use this method so tampered or unverified models cannot load.
+    pub fn load_file_verified(path: &Path, expected_sha256: &str) -> Result<Self, ModelError> {
+        let trimmed = expected_sha256.trim();
+        if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(ModelError::HashMismatch);
+        }
+        Self::load_file(path, Some(trimmed))
+    }
+
     /// Loads and validates an LXMD v1 binary model from disk with optional SHA-256 verification.
     pub fn load_file(path: &Path, expected_sha256: Option<&str>) -> Result<Self, ModelError> {
         let meta = fs::metadata(path).map_err(|_| ModelError::Io)?;
-        if meta.len() as usize > MAX_MODEL_BYTES {
+        if meta.len() > MAX_MODEL_BYTES as u64 {
             return Err(ModelError::TooLarge);
         }
         let bytes = fs::read(path).map_err(|_| ModelError::Io)?;
@@ -806,7 +839,11 @@ impl LoadedModelBundle {
         }
         let sha = sha256_hex(bytes);
         if let Some(expected) = expected_sha256 {
-            if !sha.eq_ignore_ascii_case(expected.trim()) {
+            let trimmed = expected.trim();
+            if trimmed.len() != 64
+                || !trimmed.bytes().all(|b| b.is_ascii_hexdigit())
+                || !constant_time_eq_ascii_lower(sha.as_bytes(), trimmed.as_bytes())
+            {
                 return Err(ModelError::HashMismatch);
             }
         }
@@ -836,18 +873,26 @@ impl LoadedModelBundle {
         let mut metadata_json: Option<String> = None;
 
         let mut pos = 32usize;
+        let mut section_count = 0usize;
         while pos < bytes.len() {
-            if pos + 12 > bytes.len() {
+            section_count += 1;
+            if section_count > MAX_SECTIONS {
+                return Err(ModelError::InvalidSection);
+            }
+            let header_end = pos.checked_add(12).ok_or(ModelError::InvalidSection)?;
+            if header_end > bytes.len() {
                 return Err(ModelError::InvalidSection);
             }
             let sec_id = read_u32(bytes, pos)?;
-            let sec_len = read_u64(bytes, pos + 4)? as usize;
-            pos += 12;
-            if pos.checked_add(sec_len).is_none_or(|end| end > bytes.len()) {
+            let sec_len_u64 = read_u64(bytes, pos + 4)?;
+            let sec_len = usize::try_from(sec_len_u64).map_err(|_| ModelError::InvalidSection)?;
+            pos = header_end;
+            let payload_end = pos.checked_add(sec_len).ok_or(ModelError::InvalidSection)?;
+            if payload_end > bytes.len() {
                 return Err(ModelError::InvalidSection);
             }
-            let payload = &bytes[pos..pos + sec_len];
-            pos += sec_len;
+            let payload = &bytes[pos..payload_end];
+            pos = payload_end;
 
             match sec_id {
                 SEC_VOCAB => {
@@ -889,9 +934,16 @@ impl LoadedModelBundle {
             MODEL_TYPE_GRU | MODEL_TYPE_BUNDLE
                 if tensors_i8.contains_key("embed") && tensors_i8.contains_key("gru.0.w_ih") =>
             {
+                if hidden_dim == 0 || num_layers == 0 || vocab.len() < 4 {
+                    return Err(ModelError::InvalidHeader);
+                }
                 let embed = tensors_i8
                     .remove("embed")
                     .ok_or(ModelError::MissingTensor("embed"))?;
+                if embed.rows < vocab.len() || embed.rows < 4 || embed.cols != hidden_dim {
+                    return Err(ModelError::InvalidSection);
+                }
+                let gate_dim = hidden_dim.checked_mul(3).ok_or(ModelError::InvalidHeader)?;
                 let mut layers = Vec::with_capacity(num_layers);
                 for l in 0..num_layers {
                     let w_ih = tensors_i8
@@ -908,12 +960,12 @@ impl LoadedModelBundle {
                         .remove(&format!("gru.{l}.b_hh"))
                         .ok_or(ModelError::MissingTensor("gru.b_hh"))?
                         .1;
-                    if w_ih.rows != 3 * hidden_dim
+                    if w_ih.rows != gate_dim
                         || w_ih.cols != hidden_dim
-                        || w_hh.rows != 3 * hidden_dim
+                        || w_hh.rows != gate_dim
                         || w_hh.cols != hidden_dim
-                        || b_ih.len() != 3 * hidden_dim
-                        || b_hh.len() != 3 * hidden_dim
+                        || b_ih.len() != gate_dim
+                        || b_hh.len() != gate_dim
                     {
                         return Err(ModelError::InvalidSection);
                     }
@@ -926,10 +978,19 @@ impl LoadedModelBundle {
                 }
                 let ln_weight = tensors_f32.remove("ln_f.weight").map(|(_, v)| v);
                 let ln_bias = tensors_f32.remove("ln_f.bias").map(|(_, v)| v);
+                if ln_weight.as_ref().is_some_and(|w| w.len() != hidden_dim)
+                    || ln_bias.as_ref().is_some_and(|b| b.len() != hidden_dim)
+                    || ln_weight.is_some() != ln_bias.is_some()
+                {
+                    return Err(ModelError::InvalidSection);
+                }
                 let out_bias = tensors_f32
                     .remove("out_bias")
                     .map(|(_, v)| v)
                     .unwrap_or_else(|| vec![0.0f32; embed.rows]);
+                if out_bias.len() != embed.rows {
+                    return Err(ModelError::InvalidSection);
+                }
                 Some(ContextLm::Gru(ContextGruModel {
                     vocab,
                     char_to_id,
@@ -944,17 +1005,30 @@ impl LoadedModelBundle {
             MODEL_TYPE_TRANSFORMER | MODEL_TYPE_BUNDLE
                 if tensors_i8.contains_key("embed") && tensors_i8.contains_key("tf.0.qkv") =>
             {
+                if hidden_dim == 0 || num_layers == 0 || vocab.len() < 4 {
+                    return Err(ModelError::InvalidHeader);
+                }
                 let embed = tensors_i8
                     .remove("embed")
                     .ok_or(ModelError::MissingTensor("embed"))?;
+                if embed.rows < vocab.len() || embed.rows < 4 || embed.cols != hidden_dim {
+                    return Err(ModelError::InvalidSection);
+                }
                 let (pos_dims, pos_embed) = tensors_f32
                     .remove("pos_embed")
                     .ok_or(ModelError::MissingTensor("pos_embed"))?;
-                let max_seq = pos_dims.first().copied().unwrap_or(64);
+                let max_seq = pos_dims.first().copied().unwrap_or(0);
+                let expected_pos = max_seq
+                    .checked_mul(hidden_dim)
+                    .ok_or(ModelError::InvalidSection)?;
+                if !(2..=MAX_SEQ).contains(&max_seq) || pos_embed.len() != expected_pos {
+                    return Err(ModelError::InvalidSection);
+                }
                 let num_heads = extra.max(1);
                 if !hidden_dim.is_multiple_of(num_heads) {
                     return Err(ModelError::InvalidHeader);
                 }
+                let qkv_rows = hidden_dim.checked_mul(3).ok_or(ModelError::InvalidHeader)?;
                 let mut layers = Vec::with_capacity(num_layers);
                 for l in 0..num_layers {
                     let norm1_w = tensors_f32
@@ -977,6 +1051,20 @@ impl LoadedModelBundle {
                     let ff_w2 = tensors_i8
                         .remove(&format!("tf.{l}.ff_w2"))
                         .ok_or(ModelError::MissingTensor("tf.ff_w2"))?;
+                    if norm1_w.len() != hidden_dim
+                        || qkv.rows != qkv_rows
+                        || qkv.cols != hidden_dim
+                        || o_proj.rows != hidden_dim
+                        || o_proj.cols != hidden_dim
+                        || norm2_w.len() != hidden_dim
+                        || ff_w1.cols != hidden_dim
+                        || ff_w1.rows == 0
+                        || ff_w1.rows > MAX_DIM
+                        || ff_w2.rows != hidden_dim
+                        || ff_w2.cols != ff_w1.rows
+                    {
+                        return Err(ModelError::InvalidSection);
+                    }
                     layers.push(TransformerLayer {
                         norm1_w,
                         qkv,
@@ -990,10 +1078,16 @@ impl LoadedModelBundle {
                     .remove("norm_f")
                     .ok_or(ModelError::MissingTensor("norm_f"))?
                     .1;
+                if norm_f_w.len() != hidden_dim {
+                    return Err(ModelError::InvalidSection);
+                }
                 let out_bias = tensors_f32
                     .remove("out_bias")
                     .map(|(_, v)| v)
                     .unwrap_or_else(|| vec![0.0f32; embed.rows]);
+                if out_bias.len() != embed.rows {
+                    return Err(ModelError::InvalidSection);
+                }
                 Some(ContextLm::Transformer(ContextTransformerModel {
                     vocab,
                     char_to_id,
@@ -1021,6 +1115,27 @@ impl LoadedModelBundle {
     }
 }
 
+fn constant_time_eq_ascii_lower(a_lower: &[u8], b_any_case: &[u8]) -> bool {
+    if a_lower.len() != b_any_case.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a_lower.iter().zip(b_any_case.iter()) {
+        diff |= x ^ y.to_ascii_lowercase();
+    }
+    diff == 0
+}
+
+/// Computes lowercase hex SHA-256 for a file bounded by `MAX_MODEL_BYTES`.
+pub fn compute_file_sha256(path: &Path) -> Result<String, ModelError> {
+    let meta = fs::metadata(path).map_err(|_| ModelError::Io)?;
+    if meta.len() > MAX_MODEL_BYTES as u64 {
+        return Err(ModelError::TooLarge);
+    }
+    let bytes = fs::read(path).map_err(|_| ModelError::Io)?;
+    Ok(sha256_hex(&bytes))
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     let mut s = String::with_capacity(64);
@@ -1032,8 +1147,9 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 fn read_u16(b: &[u8], off: usize) -> Result<u16, ModelError> {
+    let end = off.checked_add(2).ok_or(ModelError::InvalidSection)?;
     let arr: [u8; 2] = b
-        .get(off..off + 2)
+        .get(off..end)
         .ok_or(ModelError::InvalidSection)?
         .try_into()
         .map_err(|_| ModelError::InvalidSection)?;
@@ -1041,8 +1157,9 @@ fn read_u16(b: &[u8], off: usize) -> Result<u16, ModelError> {
 }
 
 fn read_u32(b: &[u8], off: usize) -> Result<u32, ModelError> {
+    let end = off.checked_add(4).ok_or(ModelError::InvalidSection)?;
     let arr: [u8; 4] = b
-        .get(off..off + 4)
+        .get(off..end)
         .ok_or(ModelError::InvalidSection)?
         .try_into()
         .map_err(|_| ModelError::InvalidSection)?;
@@ -1050,8 +1167,9 @@ fn read_u32(b: &[u8], off: usize) -> Result<u32, ModelError> {
 }
 
 fn read_u64(b: &[u8], off: usize) -> Result<u64, ModelError> {
+    let end = off.checked_add(8).ok_or(ModelError::InvalidSection)?;
     let arr: [u8; 8] = b
-        .get(off..off + 8)
+        .get(off..end)
         .ok_or(ModelError::InvalidSection)?
         .try_into()
         .map_err(|_| ModelError::InvalidSection)?;
@@ -1059,8 +1177,9 @@ fn read_u64(b: &[u8], off: usize) -> Result<u64, ModelError> {
 }
 
 fn read_f32(b: &[u8], off: usize) -> Result<f32, ModelError> {
+    let end = off.checked_add(4).ok_or(ModelError::InvalidSection)?;
     let arr: [u8; 4] = b
-        .get(off..off + 4)
+        .get(off..end)
         .ok_or(ModelError::InvalidSection)?
         .try_into()
         .map_err(|_| ModelError::InvalidSection)?;
@@ -1073,16 +1192,21 @@ fn read_f32(b: &[u8], off: usize) -> Result<f32, ModelError> {
 
 fn parse_vocab(p: &[u8]) -> Result<Vec<String>, ModelError> {
     let count = read_u32(p, 0)? as usize;
-    if count > MAX_VOCAB {
+    let min_bytes = count.checked_mul(2).ok_or(ModelError::InvalidSection)?;
+    if count > MAX_VOCAB || p.len().saturating_sub(4) < min_bytes {
         return Err(ModelError::InvalidSection);
     }
     let mut out = Vec::with_capacity(count);
-    let mut off = 4;
+    let mut off = 4usize;
     for _ in 0..count {
         let len = read_u16(p, off)? as usize;
-        off += 2;
-        let slice = p.get(off..off + len).ok_or(ModelError::InvalidSection)?;
-        off += len;
+        if len > MAX_TOKEN_BYTES {
+            return Err(ModelError::InvalidSection);
+        }
+        off = off.checked_add(2).ok_or(ModelError::InvalidSection)?;
+        let end = off.checked_add(len).ok_or(ModelError::InvalidSection)?;
+        let slice = p.get(off..end).ok_or(ModelError::InvalidSection)?;
+        off = end;
         let s = std::str::from_utf8(slice).map_err(|_| ModelError::InvalidSection)?;
         out.push(s.to_owned());
     }
@@ -1091,19 +1215,35 @@ fn parse_vocab(p: &[u8]) -> Result<Vec<String>, ModelError> {
 
 fn parse_tensor_f32(p: &[u8]) -> Result<(String, Vec<usize>, Vec<f32>), ModelError> {
     let name_len = read_u16(p, 0)? as usize;
-    let name = std::str::from_utf8(p.get(2..2 + name_len).ok_or(ModelError::InvalidSection)?)
+    if name_len == 0 || name_len > MAX_TOKEN_BYTES {
+        return Err(ModelError::InvalidSection);
+    }
+    let name_end = 2usize
+        .checked_add(name_len)
+        .ok_or(ModelError::InvalidSection)?;
+    let name = std::str::from_utf8(p.get(2..name_end).ok_or(ModelError::InvalidSection)?)
         .map_err(|_| ModelError::InvalidSection)?
         .to_owned();
-    let mut off = 2 + name_len;
+    let mut off = name_end;
     let ndim = *p.get(off).ok_or(ModelError::InvalidSection)? as usize;
-    off += 1;
+    if ndim == 0 || ndim > 4 {
+        return Err(ModelError::InvalidSection);
+    }
+    off = off.checked_add(1).ok_or(ModelError::InvalidSection)?;
     let mut dims = Vec::with_capacity(ndim);
     let mut elems = 1usize;
     for _ in 0..ndim {
         let d = read_u32(p, off)? as usize;
-        off += 4;
+        off = off.checked_add(4).ok_or(ModelError::InvalidSection)?;
         dims.push(d);
         elems = elems.checked_mul(d).ok_or(ModelError::InvalidSection)?;
+    }
+    let data_bytes = elems.checked_mul(4).ok_or(ModelError::InvalidSection)?;
+    let end = off
+        .checked_add(data_bytes)
+        .ok_or(ModelError::InvalidSection)?;
+    if end > p.len() {
+        return Err(ModelError::InvalidSection);
     }
     let mut data = Vec::with_capacity(elems);
     for _ in 0..elems {
@@ -1115,20 +1255,45 @@ fn parse_tensor_f32(p: &[u8]) -> Result<(String, Vec<usize>, Vec<f32>), ModelErr
 
 fn parse_tensor_i8(p: &[u8]) -> Result<(String, MatrixI8), ModelError> {
     let name_len = read_u16(p, 0)? as usize;
-    let name = std::str::from_utf8(p.get(2..2 + name_len).ok_or(ModelError::InvalidSection)?)
+    if name_len == 0 || name_len > MAX_TOKEN_BYTES {
+        return Err(ModelError::InvalidSection);
+    }
+    let name_end = 2usize
+        .checked_add(name_len)
+        .ok_or(ModelError::InvalidSection)?;
+    let name = std::str::from_utf8(p.get(2..name_end).ok_or(ModelError::InvalidSection)?)
         .map_err(|_| ModelError::InvalidSection)?
         .to_owned();
-    let mut off = 2 + name_len;
+    let mut off = name_end;
     let rows = read_u32(p, off)? as usize;
-    let cols = read_u32(p, off + 4)? as usize;
-    off += 8;
+    let cols = read_u32(p, off.checked_add(4).ok_or(ModelError::InvalidSection)?)? as usize;
+    off = off.checked_add(8).ok_or(ModelError::InvalidSection)?;
+    if rows == 0 || cols == 0 || rows > MAX_VOCAB || cols > MAX_DIM {
+        return Err(ModelError::InvalidSection);
+    }
     let elems = rows.checked_mul(cols).ok_or(ModelError::InvalidSection)?;
+    let scales_bytes = rows.checked_mul(4).ok_or(ModelError::InvalidSection)?;
+    let data_start = off
+        .checked_add(scales_bytes)
+        .ok_or(ModelError::InvalidSection)?;
+    let data_end = data_start
+        .checked_add(elems)
+        .ok_or(ModelError::InvalidSection)?;
+    if data_end > p.len() {
+        return Err(ModelError::InvalidSection);
+    }
     let mut scales = Vec::with_capacity(rows);
     for _ in 0..rows {
-        scales.push(read_f32(p, off)?);
+        let s = read_f32(p, off)?;
+        if s < 0.0 {
+            return Err(ModelError::InvalidSection);
+        }
+        scales.push(s);
         off += 4;
     }
-    let raw = p.get(off..off + elems).ok_or(ModelError::InvalidSection)?;
+    let raw = p
+        .get(data_start..data_end)
+        .ok_or(ModelError::InvalidSection)?;
     let data: Vec<i8> = raw.iter().map(|&b| b as i8).collect();
     Ok((
         name,
@@ -1144,34 +1309,58 @@ fn parse_tensor_i8(p: &[u8]) -> Result<(String, MatrixI8), ModelError> {
 fn parse_bigram_table(p: &[u8]) -> Result<BigramTable, ModelError> {
     let uni_count = read_u32(p, 0)? as usize;
     let bi_count = read_u32(p, 4)? as usize;
-    let mut off = 8;
+    if uni_count > MAX_UNIGRAMS || bi_count > MAX_BIGRAMS {
+        return Err(ModelError::InvalidSection);
+    }
+    let min_uni = uni_count.checked_mul(6).ok_or(ModelError::InvalidSection)?;
+    let min_bi = bi_count.checked_mul(8).ok_or(ModelError::InvalidSection)?;
+    let min_total = 8usize
+        .checked_add(min_uni)
+        .and_then(|v| v.checked_add(min_bi))
+        .ok_or(ModelError::InvalidSection)?;
+    if p.len() < min_total {
+        return Err(ModelError::InvalidSection);
+    }
+    let mut off = 8usize;
     let mut table = BigramTable::default();
     for _ in 0..uni_count {
         let len = read_u16(p, off)? as usize;
-        off += 2;
-        let w = std::str::from_utf8(p.get(off..off + len).ok_or(ModelError::InvalidSection)?)
+        if len > MAX_TOKEN_BYTES {
+            return Err(ModelError::InvalidSection);
+        }
+        off = off.checked_add(2).ok_or(ModelError::InvalidSection)?;
+        let end = off.checked_add(len).ok_or(ModelError::InvalidSection)?;
+        let w = std::str::from_utf8(p.get(off..end).ok_or(ModelError::InvalidSection)?)
             .map_err(|_| ModelError::InvalidSection)?
             .to_owned();
-        off += len;
+        off = end;
         let lp = read_f32(p, off)?;
-        off += 4;
+        off = off.checked_add(4).ok_or(ModelError::InvalidSection)?;
         table.unigram_logp.insert(w, lp);
     }
     for _ in 0..bi_count {
         let l1 = read_u16(p, off)? as usize;
-        off += 2;
-        let prev = std::str::from_utf8(p.get(off..off + l1).ok_or(ModelError::InvalidSection)?)
+        if l1 > MAX_TOKEN_BYTES {
+            return Err(ModelError::InvalidSection);
+        }
+        off = off.checked_add(2).ok_or(ModelError::InvalidSection)?;
+        let end1 = off.checked_add(l1).ok_or(ModelError::InvalidSection)?;
+        let prev = std::str::from_utf8(p.get(off..end1).ok_or(ModelError::InvalidSection)?)
             .map_err(|_| ModelError::InvalidSection)?
             .to_owned();
-        off += l1;
+        off = end1;
         let l2 = read_u16(p, off)? as usize;
-        off += 2;
-        let next = std::str::from_utf8(p.get(off..off + l2).ok_or(ModelError::InvalidSection)?)
+        if l2 > MAX_TOKEN_BYTES {
+            return Err(ModelError::InvalidSection);
+        }
+        off = off.checked_add(2).ok_or(ModelError::InvalidSection)?;
+        let end2 = off.checked_add(l2).ok_or(ModelError::InvalidSection)?;
+        let next = std::str::from_utf8(p.get(off..end2).ok_or(ModelError::InvalidSection)?)
             .map_err(|_| ModelError::InvalidSection)?
             .to_owned();
-        off += l2;
+        off = end2;
         let score = read_f32(p, off)?;
-        off += 4;
+        off = off.checked_add(4).ok_or(ModelError::InvalidSection)?;
         table.next_map.entry(prev).or_default().push((next, score));
     }
     for list in table.next_map.values_mut() {
@@ -1186,6 +1375,11 @@ fn parse_reranker(p: &[u8]) -> Result<RerankerModel, ModelError> {
     if num_features == 0 || num_features > 128 || hidden == 0 || hidden > 256 {
         return Err(ModelError::InvalidSection);
     }
+    let total_floats = 2 * num_features + hidden * num_features + 2 * hidden + 1;
+    let need_bytes = 8 + total_floats * 4;
+    if p.len() < need_bytes {
+        return Err(ModelError::InvalidSection);
+    }
     let mut off = 8;
     let read_vec = |len: usize, off: &mut usize| -> Result<Vec<f32>, ModelError> {
         let mut v = Vec::with_capacity(len);
@@ -1197,6 +1391,9 @@ fn parse_reranker(p: &[u8]) -> Result<RerankerModel, ModelError> {
     };
     let mean = read_vec(num_features, &mut off)?;
     let std = read_vec(num_features, &mut off)?;
+    if std.iter().any(|&s| s <= 0.0) {
+        return Err(ModelError::InvalidSection);
+    }
     let w1 = read_vec(hidden * num_features, &mut off)?;
     let b1 = read_vec(hidden, &mut off)?;
     let w2 = read_vec(hidden, &mut off)?;
@@ -1338,5 +1535,93 @@ mod tests {
         assert_eq!(s1, s2);
         let preds = lm.predict_next_chars(&cache, 4);
         assert!(!preds.is_empty());
+    }
+
+    fn make_lxmd_header(model_type: u32, vocab: u32, dim: u32, layers: u32, extra: u32) -> Vec<u8> {
+        let mut buf = Vec::with_capacity(64);
+        buf.extend_from_slice(b"LXMD");
+        buf.extend_from_slice(&1u32.to_le_bytes());
+        buf.extend_from_slice(&model_type.to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(&vocab.to_le_bytes());
+        buf.extend_from_slice(&dim.to_le_bytes());
+        buf.extend_from_slice(&layers.to_le_bytes());
+        buf.extend_from_slice(&extra.to_le_bytes());
+        buf
+    }
+
+    fn push_section(buf: &mut Vec<u8>, sec_id: u32, payload: &[u8]) {
+        buf.extend_from_slice(&sec_id.to_le_bytes());
+        buf.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+        buf.extend_from_slice(payload);
+    }
+
+    #[test]
+    fn rejects_oom_allocation_bombs_and_overflow_sections() {
+        // 1. f32 tensor declaring 100M elements inside tiny payload MUST fail before allocating
+        let mut bomb = make_lxmd_header(MODEL_TYPE_GRU, 8, 8, 1, 0);
+        let mut p = Vec::new();
+        p.extend_from_slice(&1u16.to_le_bytes());
+        p.push(b'x');
+        p.push(1u8); // ndim = 1
+        p.extend_from_slice(&100_000_000u32.to_le_bytes());
+        push_section(&mut bomb, SEC_TENSOR_F32, &p);
+        assert!(matches!(
+            LoadedModelBundle::from_bytes(&bomb, None),
+            Err(ModelError::InvalidSection)
+        ));
+
+        // 2. i8 tensor declaring 500M rows x 1 col inside tiny payload MUST fail before allocating
+        let mut i8_bomb = make_lxmd_header(MODEL_TYPE_GRU, 8, 8, 1, 0);
+        let mut p2 = Vec::new();
+        p2.extend_from_slice(&1u16.to_le_bytes());
+        p2.push(b'w');
+        p2.extend_from_slice(&500_000_000u32.to_le_bytes());
+        p2.extend_from_slice(&1u32.to_le_bytes());
+        push_section(&mut i8_bomb, SEC_TENSOR_I8_ROW, &p2);
+        assert!(matches!(
+            LoadedModelBundle::from_bytes(&i8_bomb, None),
+            Err(ModelError::InvalidSection)
+        ));
+
+        // 3. Section with u64::MAX length MUST fail without integer wraparound
+        let mut wrap = make_lxmd_header(MODEL_TYPE_GRU, 8, 8, 1, 0);
+        wrap.extend_from_slice(&SEC_VOCAB.to_le_bytes());
+        wrap.extend_from_slice(&u64::MAX.to_le_bytes());
+        assert!(matches!(
+            LoadedModelBundle::from_bytes(&wrap, None),
+            Err(ModelError::InvalidSection)
+        ));
+
+        // 4. Negative or NaN scale in i8 tensor MUST fail cleanly
+        let mut bad_scale = make_lxmd_header(MODEL_TYPE_GRU, 8, 8, 1, 0);
+        let mut p3 = Vec::new();
+        p3.extend_from_slice(&1u16.to_le_bytes());
+        p3.push(b'w');
+        p3.extend_from_slice(&1u32.to_le_bytes());
+        p3.extend_from_slice(&2u32.to_le_bytes());
+        p3.extend_from_slice(&(-0.5f32).to_le_bytes());
+        p3.extend_from_slice(&[1u8, 2u8]);
+        push_section(&mut bad_scale, SEC_TENSOR_I8_ROW, &p3);
+        assert!(matches!(
+            LoadedModelBundle::from_bytes(&bad_scale, None),
+            Err(ModelError::InvalidSection)
+        ));
+    }
+
+    #[test]
+    fn enforces_strict_64_hex_sha256() {
+        let valid = make_lxmd_header(MODEL_TYPE_BIGRAM, 0, 0, 0, 0);
+        let sha = sha256_hex(&valid);
+        assert!(LoadedModelBundle::from_bytes(&valid, Some(&sha)).is_ok());
+        assert!(LoadedModelBundle::from_bytes(&valid, Some(&sha.to_uppercase())).is_ok());
+        assert!(matches!(
+            LoadedModelBundle::from_bytes(&valid, Some("")),
+            Err(ModelError::HashMismatch)
+        ));
+        assert!(matches!(
+            LoadedModelBundle::from_bytes(&valid, Some(&sha[..63])),
+            Err(ModelError::HashMismatch)
+        ));
     }
 }
