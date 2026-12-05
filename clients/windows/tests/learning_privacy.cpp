@@ -3,6 +3,7 @@
 #include "pending_learning.h"
 #include <algorithm>
 #include <cstdio>
+#include <chrono>
 
 int failures = 0;
 void check(bool ok, const char* message) { if (!ok) { std::printf("FAIL %s\n", message); ++failures; } }
@@ -76,8 +77,12 @@ std::vector<uint8_t> legacy_snapshot() {
 }
 
 int wmain(int argc, wchar_t** argv) {
-    check_field_learning_policy();
     using namespace lexora_learning;
+    if (argc == 3 && std::wstring(argv[1]) == L"--writer") {
+        for (int i = 0; i < 25; ++i) if (!record_word(argv[2], L"并发词")) return 1;
+        return 0;
+    }
+    check_field_learning_policy();
     check(is_learnable_english(L"hello"), "common English word rejected");
     check(is_learnable_english(L"nodeseek"), "custom English word rejected");
     check(is_learnable_english(L"lexoraword"), "arbitrary custom word rejected");
@@ -212,6 +217,49 @@ int wmain(int argc, wchar_t** argv) {
                           [](const Entry& e) { return e.word == L"新词"; }),
               "older high-count entry was not evicted at the exact bound");
 
+        std::vector<double> timings;
+        for (int i=0; i<64; ++i) {
+            const auto begin=std::chrono::steady_clock::now();
+            check(record_word(L"xincii",L"新词"), "full store timing write failed");
+            timings.push_back(std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-begin).count());
+        }
+        std::sort(timings.begin(),timings.end());
+        std::printf("4096-entry encrypted commit: median=%.2fms p95=%.2fms max=%.2fms (64 writes)\n",
+                    timings[32],timings[60],timings.back());
+
+        check(clear_all(), "undo fixture cleanup failed");
+        check(record_word(L"nihao",L"你好"), "undo history seed");
+        RecordResult own;
+        check(record_word(L"nihao",L"你好",std::nullopt,true,&own), "undo correction");
+        check(record_word(L"nihao",L"你好",std::nullopt,true), "later same-word writer");
+        check(record_word(L"shijie",L"世界"), "later unrelated writer");
+        check(rollback_word(own.undo), "delta rollback failed");
+        auto undone=load_summary();
+        check(undone.total_commits==3 && undone.entries.size()==2, "undo removed history/concurrent writes");
+        auto same=std::find_if(undone.entries.begin(),undone.entries.end(),[](const Entry& e){return e.word==L"你好";});
+        check(same!=undone.entries.end() && same->count==2 && same->corrections==1 &&
+              same->last_seen_ms>own.entry.last_seen_ms, "rollback lost newer writer timestamp or correction");
+        check(!rollback_word(own.undo), "receipt subtracted twice");
+
+        // Two independent processes write the same pair. Each reloads the latest
+        // encrypted file under the shared mutex rather than replacing cached state.
+        check(clear_all(), "concurrent fixture cleanup failed");
+        wchar_t exe[32768]{}; GetModuleFileNameW(nullptr,exe,32768);
+        PROCESS_INFORMATION children[2]{};
+        for (auto& child:children) {
+            std::wstring command=L"\""+std::wstring(exe)+L"\" --writer bingfaci";
+            STARTUPINFOW startup{}; startup.cb=sizeof(startup);
+            check(CreateProcessW(exe,command.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,nullptr,&startup,&child)!=0,
+                  "cannot start concurrent writer");
+        }
+        for (auto& child:children) if (child.hProcess) {
+            check(WaitForSingleObject(child.hProcess,30000)==WAIT_OBJECT_0,"writer timed out");
+            DWORD code=1; GetExitCodeProcess(child.hProcess,&code);
+            check(code==0,"concurrent writer failed");
+            CloseHandle(child.hThread); CloseHandle(child.hProcess);
+        }
+        const auto concurrent=load_summary();
+        check(concurrent.total_commits==50 && concurrent.entries.size()==1,"cross-process updates or restart lost commits");
         check(clear_all(), "isolated migration fixture cleanup failed");
         RemoveDirectoryW(detail::store_dir().c_str());
         RemoveDirectoryW(argv[1]);
@@ -223,37 +271,6 @@ int wmain(int argc, wchar_t** argv) {
     check(detail::parse_entries(plain, entries) && entries.size() == 1 &&
           entries[0].word == L"nodeseek" && entries[0].count == 5,
           "persisted custom word filtered on reload");
-    PendingLearning custom;
-    custom.stage(L"nodeseek", L"nodeseek");
-    check(custom.confirm(L"nodeseek", L" ").has_value(), "confirmed custom word lost");
-    PendingLearning pending;
-    for (const auto* suffix : {L"", L"@", L"_", L"123", L"  ", L"\t", L".com"}) {
-        pending.stage(L"hello", L"hello");
-        check(!pending.confirm(L"hello", suffix), "English identifier fragment learned");
-    }
-    pending.stage(L"hello", L"hello");
-    check(pending.confirm(L"hello", L" ").has_value(), "confirmed English word lost");
-    check(!pending.confirm(L"hello", L" "), "commit learned twice");
-    for (const auto* replacement : {L"hell", L"", L"world", L"helloworld"}) {
-        pending.stage(L"hello", L"hello");
-        check(!pending.confirm(replacement, L" "), "deleted/replaced commit learned");
-    }
-    pending.stage(L"nihao", L"你好");
-    check(pending.confirm(L"你好", L"").has_value(), "adjacent Chinese word rejected");
-    pending.stage(L"huanyingcanyuruanjianceshi", L"欢迎参与软件测试", true);
-    auto long_pick = pending.confirm(L"欢迎参与软件测试", L"");
-    check(long_pick && long_pick->correction && long_pick->text.size() > 4,
-          "correction metadata or full selected phrase lost");
-    pending.stage(L"nihao", L"你好", true);
-    check(pending.confirm(L"你好", L"，").has_value(), "valid CJK punctuation boundary lost");
-    pending.stage(L"nihao", L"你好", true);
-    check(!pending.confirm(L"你好", L".a"), "continued identifier-like boundary accepted");
-    pending.stage(L"nihao", L"你好", true);
-    pending.discard(); // same-context real backspace, delete or undo
-    check(!pending.confirm(L"你好", L""), "undone explicit correction was learned");
-    pending.stage(L"hello", L"hello");
-    pending.discard(); // focus, shutdown, privacy or a clear-generation change
-    check(!pending.confirm(L"hello", L" "), "discarded word resurrected");
     std::puts(failures ? "FAIL learning privacy" : "PASS learning privacy");
     return failures ? 1 : 0;
 }

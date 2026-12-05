@@ -9,6 +9,7 @@
 #include <initializer_list>
 #include <sstream>
 #include <string>
+#include <set>
 
 // candidate_window.h refers to these; the test only uses its layout.
 HINSTANCE g_module = nullptr;
@@ -76,10 +77,14 @@ int wmain(int argc, wchar_t** argv) {
             auto off_model = sample(false);
             auto on_model = sample(true);
             off_model.vertical = on_model.vertical = vertical;
+            std::set<uint32_t> clicked;
+            off_win.on_action = [&](uint32_t kind,uint32_t slot) { if(kind==LEXORA_CHOOSE) clicked.insert(slot); };
             const SIZE off = off_win.measure_preview(dc, off_model, 96);
             const SIZE on = on_win.measure_preview(dc, on_model, 96);
             const RECT off_rc = off_win.dev_line_rect();
             const RECT rc = on_win.dev_line_rect();
+            for (LONG y=0; y<off.cy; y+=3) for(LONG x=0; x<off.cx; x+=3) off_win.click(POINT{x,y});
+            check(clicked == std::set<uint32_t>{0,1,2}, "mouse hit testing lost a displayed candidate slot");
             check(off.cx > 0 && off.cy > 0, "preview measured empty");
             check(IsRectEmpty(&off_rc) != FALSE, "version line shown with developer mode off");
             check(IsRectEmpty(&rc) == FALSE, "version line missing with developer mode on");

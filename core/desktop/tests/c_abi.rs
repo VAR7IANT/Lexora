@@ -1022,7 +1022,23 @@ fn p0_production_dictionary_reported_cases() {
         let state = type_code(id, code);
         let choices = candidates(id, state.candidate_count);
         eprintln!("fresh {code}: {choices:?}");
-        assert_eq!(choices.first().map(String::as_str), Some(expected));
+        let selected = choices.iter().position(|word| word == expected).unwrap();
+        assert_ne!(key(id, 8, selected as u32).flags & 4, 0);
+        assert_eq!(text(id, 3, 0), expected);
+        // Windows acknowledges the host separately and feeds the encrypted total.
+        assert_eq!(lexora_finish_commit(id, 0), 0);
+        hydrate_v2(
+            id,
+            code,
+            expected,
+            1,
+            learning_epoch_ms(),
+            u32::from(selected > 0),
+        );
+        let learned = type_code(id, code);
+        let after = candidates(id, learned.candidate_count);
+        eprintln!("after one successful commit {code}: {after:?}");
+        assert_eq!(after.first().map(String::as_str), Some(expected));
         assert_eq!(lexora_reset(id), 0);
     }
     let now = learning_epoch_ms();
@@ -1048,4 +1064,36 @@ fn p0_production_dictionary_reported_cases() {
         assert_eq!(lexora_reset(id), 0);
     }
     assert_eq!(lexora_close(id), 0);
+}
+
+#[test]
+fn latest_successful_exact_pick_floats_above_existing_preferences() {
+    let now = learning_epoch_ms();
+    for mode in [0, 1] {
+        let id = p0_test_session(mode);
+        for (code, old, selected) in [("ni", "你", "呢"), ("shi", "是", "时")] {
+            hydrate_v2(id, code, old, 1000, now - 2000, 100);
+            hydrate_v2(id, code, selected, 1, now, 0);
+            let state = type_code(id, code);
+            let choices = candidates(id, state.candidate_count);
+            eprintln!("recent mode={mode} {code}: {choices:?}");
+            assert_eq!(choices.first().map(String::as_str), Some(selected));
+            assert_eq!(lexora_reset(id), 0);
+        }
+        // The stored absolute snapshot is replayable after process restart.
+        assert_eq!(lexora_close(id), 0);
+        let reopened = p0_test_session(mode);
+        hydrate_v2(
+            reopened,
+            "ni",
+            "你",
+            1000,
+            now - 3 * 24 * 60 * 60 * 1000,
+            100,
+        );
+        hydrate_v2(reopened, "ni", "呢", 1, now - 2 * 24 * 60 * 60 * 1000, 0);
+        type_code(reopened, "ni");
+        assert_eq!(text(reopened, 2, 0), "呢");
+        assert_eq!(lexora_close(reopened), 0);
+    }
 }
