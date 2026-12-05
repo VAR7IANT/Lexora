@@ -1,4 +1,4 @@
-#define AlphaVersion "0.1.0-alpha.4"
+#define AlphaVersion "0.1.0-alpha.5"
 
 [Setup]
 AppId={{D3E34EB1-B1FB-42D6-9CA1-EA85B892FC71}
