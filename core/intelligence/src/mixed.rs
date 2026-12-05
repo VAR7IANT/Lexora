@@ -880,7 +880,7 @@ pub fn canonical_english(lower: &str) -> Option<&'static str> {
 /// Returns `None` if the input is purely Chinese pinyin or has no credible mixed split.
 pub fn segment_mixed(raw: &str) -> Option<MixedPlan> {
     let n = raw.len();
-    if !(4..=96).contains(&n)
+    if !(4..=40).contains(&n)
         || !raw
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
@@ -1034,6 +1034,24 @@ pub fn segment_mixed(raw: &str) -> Option<MixedPlan> {
     let final_state = dp[n].take()?;
     if !final_state.has_english {
         return None;
+    }
+    // If the entire input is ALREADY natural full Chinese pinyin (e.g. `xingjiabi` -> 性价比),
+    // never split it on a short (<= 3 char) pure-alpha interior acronym like `abi` or `ci`!
+    if is_full_pinyin(raw) && !raw.bytes().any(|b| b.is_ascii_digit()) {
+        let all_english_short_interior =
+            final_state
+                .segs
+                .iter()
+                .enumerate()
+                .all(|(idx, seg)| match seg {
+                    MixedSegment::English(e) => {
+                        idx > 0 && e.len() <= 3 && e.bytes().all(|b| b.is_ascii_alphabetic())
+                    }
+                    _ => true,
+                });
+        if all_english_short_interior {
+            return None;
+        }
     }
     // If input is purely a single English term (no Chinese pinyin and no trailing number),
     // still allow canonical casing (e.g. `ipv6` -> `IPv6`, `http403` -> `HTTP 403`),

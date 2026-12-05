@@ -32,7 +32,7 @@ using lexora_ui::to_pixel;
 constexpr UINT kFirstId = 1000;
 constexpr UINT kMsgUpdateState = WM_APP + 1;
 constexpr wchar_t kAppTitle[] = L"Lexora 设置";
-constexpr wchar_t kVersion[] = L"0.1.0-alpha.2";
+constexpr wchar_t kVersion[] = L"0.1.0-alpha.3";
 
 enum Page : int { kLook, kInput, kPrivacy, kLearning, kSync, kAbout, kPageCount };
 const wchar_t* const kPageNames[kPageCount] = {L"外观", L"输入", L"隐私与学习", L"学习进度", L"词库与同步", L"关于"};
@@ -348,9 +348,24 @@ void build_model(Ui& ui) {
     r = add_row(ui, kLook, RowKind::Setting, L"切换中英时在光标旁提示", L"Ctrl+空格后显示“中 / A”，0.8 秒后消失");
     add_toggle(ui, r, L"ModeHint");
 
-    // 输入: how the keys work today, read-only.
+    // 输入: algorithm switches + key reference
+    r = add_row(ui, kInput, RowKind::Setting, L"拼音方案", L"支持全拼、小鹤双拼与微软双拼，改动后下一次按键生效");
+    add_segments(ui, r, L"Shuangpin", {{L"全拼", 0}, {L"小鹤双拼", 1}, {L"微软双拼", 2}});
+    r = add_row(ui, kInput, RowKind::Setting, L"智能输入增强", L"启用错拼纠正、简拼扩展、中英混输与上下文排序（关闭则回退原生 Rime）");
+    add_toggle(ui, r, L"IntelligenceOff", true);
+    r = add_row(ui, kInput, RowKind::Setting, L"离线神经上下文模型", L"本地 CPU 运行 INT8 语言模型消歧同音词，完全离线，异常自动回退");
+    add_toggle(ui, r, L"NeuralModelOff", true);
+    r = add_row(ui, kInput, RowKind::Setting, L"模糊音容错", L"兼容 zh/z、ch/c、sh/s、n/l、in/ing、en/eng 等常见模糊音");
+    add_toggle(ui, r, L"FuzzyPinyin");
+    r = add_row(ui, kInput, RowKind::Setting, L"繁体中文输出", L"自动按地区常用词映射输出繁体候选");
+    add_toggle(ui, r, L"Traditional");
+    r = add_row(ui, kInput, RowKind::Setting, L"上下文下一词联想", L"根据当前上下文预测下一词，密码框与隐私模式自动禁用");
+    add_toggle(ui, r, L"NextWordOff", true);
+    r = add_row(ui, kInput, RowKind::Setting, L"单击 Shift 切换中英文", L"轻按并松开 Shift 键切换中/英文模式，组合键输入大写不受影响");
+    add_toggle(ui, r, L"ShiftToggleOff", true);
+
     static const KeyRow kKeys[] = {
-        {L"切换中文 / 英文", L"任务栏的输入法图标同步切换；Caps Lock / Shift 直接输出大写英文", {L"Ctrl", L"空格"}},
+        {L"切换中文 / 英文", L"任务栏的输入法图标同步切换；支持单击 Shift 或 Ctrl+空格", {L"Shift", L"Ctrl+空格"}},
         {L"选择候选", L"空格选首选，数字键选对应候选", {L"空格", L"1–5"}},
         {L"翻页", L"每页 5 个候选，支持方向键和 PgUp / PgDn", {L"↑↓←→", L"PgUp/PgDn"}},
         {L"原样上屏字母", L"不转成中文，直接输入打过的字母", {L"Enter", nullptr}},

@@ -34,6 +34,33 @@ int wmain(int argc, wchar_t** argv) {
         uint64_t id = 0;
         if (engine.lexora_open(reinterpret_cast<const uint8_t*>(assets.data()),
                                static_cast<uint32_t>(assets.size()), &id) != LEXORA_OK) return 8;
+        // Verify mandatory SHA-256 enforcement & bundled model loading when present
+        if (engine.lexora_load_model) {
+            const auto mp = to_utf8(dir + L"models\\lexora-context-lm.lxmd");
+            // 1. Null SHA-256 MUST be rejected cleanly
+            if (engine.lexora_load_model(id, reinterpret_cast<const uint8_t*>(mp.data()),
+                                         static_cast<uint32_t>(mp.size()), nullptr, 0) == LEXORA_OK) {
+                engine.lexora_close(id);
+                return 13;
+            }
+            // 2. If bundled model + .sha256 exist, verified load MUST succeed
+            HANDLE fh = CreateFileW((dir + L"models\\lexora-context-lm.sha256").c_str(),
+                                    GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                    FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (fh != INVALID_HANDLE_VALUE) {
+                char sha[65]{};
+                DWORD rd = 0;
+                const BOOL ok = ReadFile(fh, sha, 64, &rd, nullptr);
+                CloseHandle(fh);
+                if (!ok || rd != 64 ||
+                    engine.lexora_load_model(id, reinterpret_cast<const uint8_t*>(mp.data()),
+                                             static_cast<uint32_t>(mp.size()),
+                                             reinterpret_cast<const uint8_t*>(sha), 64) != LEXORA_OK) {
+                    engine.lexora_close(id);
+                    return 14;
+                }
+            }
+        }
         const auto compose = [&]() -> int {
             lexora_state state{};
             for (const unsigned char ch : std::string_view("nihao")) {

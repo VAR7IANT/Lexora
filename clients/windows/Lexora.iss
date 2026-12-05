@@ -1,4 +1,4 @@
-#define AlphaVersion "0.1.0-alpha.2"
+#define AlphaVersion "0.1.0-alpha.3"
 
 [Setup]
 AppId={{D3E34EB1-B1FB-42D6-9CA1-EA85B892FC71}
@@ -34,6 +34,7 @@ Source: "{#PayloadDir}\lexora_desktop.dll"; DestDir: "{app}"; Flags: ignoreversi
 Source: "{#PayloadDir}\rime.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace
 Source: "{#PayloadDir}\LexoraSettings.exe"; DestDir: "{app}"; Flags: ignoreversion restartreplace
 Source: "{#PayloadDir}\rime\*"; DestDir: "{app}\rime"; Flags: ignoreversion restartreplace recursesubdirs
+Source: "{#PayloadDir}\models\*"; DestDir: "{app}\models"; Flags: ignoreversion restartreplace recursesubdirs
 Source: "{#PayloadDir}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs
 Source: "{#PayloadDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
@@ -99,6 +100,30 @@ begin
       MoveAsideIfLocked(AppDir + '\rime\lexora_pinyin.table.bin');
       MoveAsideIfLocked(AppDir + '\rime\lexora_pinyin.prism.bin');
       MoveAsideIfLocked(AppDir + '\rime\lexora_pinyin.reverse.bin');
+    end;
+    if DirExists(AppDir + '\models') then
+    begin
+      CleanStaleOldFiles(AppDir + '\models');
+      MoveAsideIfLocked(AppDir + '\models\lexora-context-lm.lxmd');
+      MoveAsideIfLocked(AppDir + '\models\lexora-context-lm.sha256');
+    end;
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  UserDataDir: string;
+begin
+  if (CurUninstallStep = usPostUninstall) and (not UninstallSilent) then
+  begin
+    if MsgBox('是否同时删除本机已保存的个人学习词库与输入法设置？' + #13#10 +
+              '选择“否”将保留你的加密学习记录，方便后续重新安装时恢复。',
+              mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+    begin
+      UserDataDir := ExpandConstant('{localappdata}\Lexora');
+      if DirExists(UserDataDir) then
+        DelTree(UserDataDir, True, True, True);
+      RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Lexora\Alpha');
     end;
   end;
 end;

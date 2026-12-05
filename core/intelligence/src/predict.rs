@@ -187,7 +187,7 @@ pub fn predict_next_words(
                 if ENCYCLOPEDIC_STOP.contains(&word.as_str()) {
                     continue;
                 }
-                *scores.entry(word.clone()).or_insert(0.0) += 0.9 + bonus + (*sc * 0.25).min(1.2);
+                *scores.entry(word.clone()).or_insert(0.0) += 0.75 + bonus + (*sc * 0.22).min(1.0);
             }
         }
     }
@@ -198,16 +198,16 @@ pub fn predict_next_words(
             if ENCYCLOPEDIC_STOP.contains(&phrase.as_str()) {
                 continue;
             }
-            let norm = (lp + 6.0).max(0.1) * 0.45;
+            let norm = (lp + 6.0).max(0.1) * 0.32;
             *scores.entry(phrase).or_insert(0.0) += norm;
         }
     }
 
-    // 4. Built-in curated association fallback
+    // 4. Built-in curated colloquial association priors
     for key in &keys {
         if let Some(&(_, words)) = BUILTIN_ASSOCIATIONS.iter().find(|&&(k, _)| k == key) {
             for (rank, &w) in words.iter().enumerate() {
-                *scores.entry(w.to_owned()).or_insert(0.0) += 2.6 - (rank as f32) * 0.14;
+                *scores.entry(w.to_owned()).or_insert(0.0) += 3.4 - (rank as f32) * 0.18;
             }
             break;
         }

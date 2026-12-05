@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "model_id": "lexora-context-lm-v2",
+  "version": "0.1.0-alpha.3",
+  "status": "alpha3_default",
+  "architecture": "INT8 Row-Quantized 2-Layer GRU Context LM (dim=448, layers=2, vocab=6000, 5.11M params) + Colloquial PMI Bigram Table (35,000 unigrams / 32,310 bigrams)",
+  "format": "LXMD v1 (fixed-operator pure Rust, #![forbid(unsafe_code)], zero runtime scripts)",
+  "artifact": {
+    "filename": "v3_gru_6m_20261205_071513.lxmd",
+    "bytes": 6373893,
+    "size_mib": 6.08,
+    "sha256": "6de482a54728d9f6bc047cf4da7ff31cbf5243c6fe374361b307423cc1be45c0"
+  },
+  "training": {
+    "run_id": "v3_gru_6m_20261205_071513",
+    "gpu": "NVIDIA L4 (Google Colab Pro)",
+    "steps": 7000,
+    "tokens_processed": 172032000,
+    "train_seconds": 337.28,
+    "seed": 42,
+    "corpora": [
+      "Mxode/Chinese-Instruct chinese_qa_afaf.jsonl (CC BY-SA 4.0, pinned 1576ffc1e0b2)",
+      "hfl/ruozhiba_gpt4 ruozhiba_qa2449_gpt4o.json (Apache-2.0, pinned c581c5753c39)",
+      "pleisto/wikipedia-cn-20230720-filtered (CC BY-SA 4.0)",
+      "fxsjy/jieba dict.txt (MIT)",
+      "mozillazg/phrase-pinyin-data large_pinyin.txt (MIT, pinned 99b9fa87503f6598)"
+    ],
+    "holdout_leaked_paragraphs_dropped": 143741,
+    "val_ppl_fp32": 11.7384,
+    "val_ppl_int8": 11.7405,
+    "val_homo_top1_fp32_pct": 97.85,
+    "val_homo_top1_int8_pct": 97.87,
+    "int8_mean_rel_l2_error": 0.008307
+  },
+  "verified_metrics": {
+    "v3_large_10088_homophone_top1_pct": 94.2,
+    "v3_large_10088_homophone_ci95_pct": [92.8, 95.4],
+    "v3_large_10088_overall_top1_pct": 63.3,
+    "v3_large_10088_next_word_top1_pct": 20.3,
+    "v3_large_10088_next_word_top5_pct": 30.2,
+    "v3_large_10088_protected_pct": 100.0,
+    "v3_large_10088_personalization_pct": 100.0,
+    "legacy_next_word_top1_pct": 100.0,
+    "legacy_protected_pct": 100.0,
+    "legacy_comprehensive_top1_pct": 91.7,
+    "cpu_high_perf_p50_ms": 0.533,
+    "cpu_high_perf_p95_ms": 6.623,
+    "cpu_low_spec_ecore_p50_ms": 1.255,
+    "cpu_low_spec_ecore_p95_ms": 22.847,
+    "peak_working_set_rss_mib": 30.26
+  },
+  "privacy_and_safety": {
+    "offline_only": true,
+    "mandatory_sha256_enforced": true,
+    "auto_fallback_to_native_rime": true,
+    "private_user_data_uploaded": false
+  },
+  "license_notice": "Weights trained exclusively on open-licensed corpora (CC BY-SA 4.0 / Apache-2.0 / MIT); see training/datasets/LICENSES.md."
+}

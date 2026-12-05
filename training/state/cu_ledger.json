@@ -94,7 +94,79 @@
       "observed_cu_delta": 0.39,
       "session_cleaned": true,
       "unattributed_drift_note": null
+    },
+    {
+      "run_id": "v3_gru_6m_20261205_070914",
+      "stage": "v3_gru_6m",
+      "gpu_type": "T4",
+      "status": "failed: Remote training died early for v3_gru_6m_20261205_070914:\nSTATUS alive=False done=False lines=42\n           ~~~~~~~~~~~~~~~~^^^^^^^\n  File \"/usr/lib/python3.13/urllib/request.py\", line 466, in _call_chain\n    result = func(*args)\n  File \"/usr/lib/python3.13/urllib/request.py\", line 613, in http_error_default\n    raise HTTPError(req.full_url, code, msg, hdrs, fp)\nurllib.error.HTTPError: HTTP Error 404: Not Found\n",
+      "start_time_utc": "2026-12-05T07:12:24Z",
+      "end_time_utc": "2026-12-05T07:13:12Z",
+      "start_balance_cu": 198.19,
+      "end_balance_cu": 198.19,
+      "observed_cu_delta": 0.0,
+      "session_cleaned": false
+    },
+    {
+      "run_id": "v3_gru_10m_20261205_070914",
+      "stage": "v3_gru_10m",
+      "gpu_type": "T4",
+      "status": "failed: Remote training died early for v3_gru_10m_20261205_070914:\nSTATUS alive=False done=False lines=34\n           ~~~~~~~~~~~~~~~~^^^^^^^\n  File \"/usr/lib/python3.13/urllib/request.py\", line 466, in _call_chain\n    result = func(*args)\n  File \"/usr/lib/python3.13/urllib/request.py\", line 613, in http_error_default\n    raise HTTPError(req.full_url, code, msg, hdrs, fp)\nurllib.error.HTTPError: HTTP Error 404: Not Found\n",
+      "start_time_utc": "2026-12-05T07:13:16Z",
+      "end_time_utc": "2026-12-05T07:14:04Z",
+      "start_balance_cu": 198.19,
+      "end_balance_cu": 198.19,
+      "observed_cu_delta": 0.0,
+      "session_cleaned": false
+    },
+    {
+      "run_id": "v3_gru_6m_20261205_071513",
+      "stage": "v3_gru_6m",
+      "gpu_type": "L4",
+      "status": "completed",
+      "start_time_utc": "2026-12-05T07:18:25Z",
+      "end_time_utc": "2026-12-05T07:28:23Z",
+      "start_balance_cu": 198.15,
+      "end_balance_cu": 197.84,
+      "observed_cu_delta": 0.31,
+      "session_cleaned": false
+    },
+    {
+      "run_id": "v3_gru_10m_20261205_071513",
+      "stage": "v3_gru_10m",
+      "gpu_type": "L4",
+      "status": "failed: Command '['colab', 'exec', '-s', 'lexora-v3-suite-071513', '--timeout', '60', '-f', 'D:\\\\Lexora\\\\training\\\\runs\\\\v3_suite_20261205_071513\\\\artifacts\\\\poll_v3_gru_10m_20261205_071513.py']' timed out after 120 seconds",
+      "start_time_utc": "2026-12-05T07:28:26Z",
+      "end_time_utc": "2026-12-05T07:32:53Z",
+      "start_balance_cu": 197.84,
+      "end_balance_cu": 197.61,
+      "observed_cu_delta": 0.23,
+      "session_cleaned": false
+    },
+    {
+      "run_id": "v3_gru_15m_20261205_071513",
+      "stage": "v3_gru_15m",
+      "gpu_type": "L4",
+      "status": "running",
+      "start_time_utc": "2026-12-05T07:32:57Z",
+      "end_time_utc": null,
+      "start_balance_cu": 197.61,
+      "end_balance_cu": null,
+      "observed_cu_delta": null,
+      "session_cleaned": false
+    },
+    {
+      "run_id": "v3_gru_10m_20261205_110034",
+      "stage": "v3_gru_10m",
+      "gpu_type": "T4",
+      "status": "running",
+      "start_time_utc": "2026-12-05T11:03:43Z",
+      "end_time_utc": null,
+      "start_balance_cu": 197.39,
+      "end_balance_cu": null,
+      "observed_cu_delta": null,
+      "session_cleaned": false
     }
   ],
-  "updated_at_utc": "2026-12-05T06:01:56Z"
+  "updated_at_utc": "2026-12-05T11:03:43Z"
 }

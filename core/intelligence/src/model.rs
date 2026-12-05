@@ -158,40 +158,113 @@ impl MatrixI8 {
         }
         let x_scale = x_max / 127.0;
         let inv_x = 1.0 / x_scale;
-        let mut xq = [0i32; MAX_DIM];
-        for (dst, &v) in xq.iter_mut().zip(x.iter()).take(cols) {
-            let clamped = if v.is_finite() {
-                (v * inv_x).round().clamp(-127.0, 127.0) as i32
-            } else {
-                0
-            };
-            *dst = clamped;
-        }
-        let xq_slice = &xq[..cols];
+        const STACK_DIM: usize = 768;
+        let mut xq_stack = [0i32; STACK_DIM];
+        let mut xq_heap: Vec<i32> = Vec::new();
+        let xq_slice: &[i32] = if cols <= STACK_DIM {
+            for (dst, &v) in xq_stack.iter_mut().zip(x.iter()).take(cols) {
+                *dst = if v.is_finite() {
+                    (v * inv_x).round().clamp(-127.0, 127.0) as i32
+                } else {
+                    0
+                };
+            }
+            &xq_stack[..cols]
+        } else {
+            xq_heap.resize(cols, 0);
+            for (dst, &v) in xq_heap.iter_mut().zip(x.iter()).take(cols) {
+                *dst = if v.is_finite() {
+                    (v * inv_x).round().clamp(-127.0, 127.0) as i32
+                } else {
+                    0
+                };
+            }
+            &xq_heap[..cols]
+        };
+
         let chunks = cols / 8;
         let rem_start = chunks * 8;
-        for (r, dst) in out.iter_mut().enumerate().take(self.rows) {
-            let row = &self.data[r * cols..(r + 1) * cols];
-            let mut acc0 = 0i32;
-            let mut acc1 = 0i32;
-            let mut acc2 = 0i32;
-            let mut acc3 = 0i32;
+        let row_blocks = self.rows / 4;
+        for rb in 0..row_blocks {
+            let r0 = rb * 4;
+            let row0 = &self.data[r0 * cols..(r0 + 1) * cols];
+            let row1 = &self.data[(r0 + 1) * cols..(r0 + 2) * cols];
+            let row2 = &self.data[(r0 + 2) * cols..(r0 + 3) * cols];
+            let row3 = &self.data[(r0 + 3) * cols..(r0 + 4) * cols];
+            let mut a0 = 0i32;
+            let mut a1 = 0i32;
+            let mut a2 = 0i32;
+            let mut a3 = 0i32;
             for c in 0..chunks {
                 let k = c * 8;
-                acc0 += (row[k] as i32) * xq_slice[k] + (row[k + 1] as i32) * xq_slice[k + 1];
-                acc1 +=
-                    (row[k + 2] as i32) * xq_slice[k + 2] + (row[k + 3] as i32) * xq_slice[k + 3];
-                acc2 +=
-                    (row[k + 4] as i32) * xq_slice[k + 4] + (row[k + 5] as i32) * xq_slice[k + 5];
-                acc3 +=
-                    (row[k + 6] as i32) * xq_slice[k + 6] + (row[k + 7] as i32) * xq_slice[k + 7];
+                let x0 = xq_slice[k];
+                let x1 = xq_slice[k + 1];
+                let x2 = xq_slice[k + 2];
+                let x3 = xq_slice[k + 3];
+                let x4 = xq_slice[k + 4];
+                let x5 = xq_slice[k + 5];
+                let x6 = xq_slice[k + 6];
+                let x7 = xq_slice[k + 7];
+                a0 += (row0[k] as i32) * x0
+                    + (row0[k + 1] as i32) * x1
+                    + (row0[k + 2] as i32) * x2
+                    + (row0[k + 3] as i32) * x3
+                    + (row0[k + 4] as i32) * x4
+                    + (row0[k + 5] as i32) * x5
+                    + (row0[k + 6] as i32) * x6
+                    + (row0[k + 7] as i32) * x7;
+                a1 += (row1[k] as i32) * x0
+                    + (row1[k + 1] as i32) * x1
+                    + (row1[k + 2] as i32) * x2
+                    + (row1[k + 3] as i32) * x3
+                    + (row1[k + 4] as i32) * x4
+                    + (row1[k + 5] as i32) * x5
+                    + (row1[k + 6] as i32) * x6
+                    + (row1[k + 7] as i32) * x7;
+                a2 += (row2[k] as i32) * x0
+                    + (row2[k + 1] as i32) * x1
+                    + (row2[k + 2] as i32) * x2
+                    + (row2[k + 3] as i32) * x3
+                    + (row2[k + 4] as i32) * x4
+                    + (row2[k + 5] as i32) * x5
+                    + (row2[k + 6] as i32) * x6
+                    + (row2[k + 7] as i32) * x7;
+                a3 += (row3[k] as i32) * x0
+                    + (row3[k + 1] as i32) * x1
+                    + (row3[k + 2] as i32) * x2
+                    + (row3[k + 3] as i32) * x3
+                    + (row3[k + 4] as i32) * x4
+                    + (row3[k + 5] as i32) * x5
+                    + (row3[k + 6] as i32) * x6
+                    + (row3[k + 7] as i32) * x7;
             }
-            let mut acc = (acc0 + acc1) + (acc2 + acc3);
             for k in rem_start..cols {
+                let xk = xq_slice[k];
+                a0 += (row0[k] as i32) * xk;
+                a1 += (row1[k] as i32) * xk;
+                a2 += (row2[k] as i32) * xk;
+                a3 += (row3[k] as i32) * xk;
+            }
+            if let Some(bs) = bias {
+                out[r0] = (a0 as f32) * (self.scales[r0] * x_scale) + bs[r0];
+                out[r0 + 1] = (a1 as f32) * (self.scales[r0 + 1] * x_scale) + bs[r0 + 1];
+                out[r0 + 2] = (a2 as f32) * (self.scales[r0 + 2] * x_scale) + bs[r0 + 2];
+                out[r0 + 3] = (a3 as f32) * (self.scales[r0 + 3] * x_scale) + bs[r0 + 3];
+            } else {
+                out[r0] = (a0 as f32) * (self.scales[r0] * x_scale);
+                out[r0 + 1] = (a1 as f32) * (self.scales[r0 + 1] * x_scale);
+                out[r0 + 2] = (a2 as f32) * (self.scales[r0 + 2] * x_scale);
+                out[r0 + 3] = (a3 as f32) * (self.scales[r0 + 3] * x_scale);
+            }
+        }
+        for r in (row_blocks * 4)..self.rows {
+            let row = &self.data[r * cols..(r + 1) * cols];
+            let mut acc = 0i32;
+            for k in 0..cols {
                 acc += (row[k] as i32) * xq_slice[k];
             }
             let b = bias.map_or(0.0, |bs| bs[r]);
-            *dst = (acc as f32) * (self.scales[r] * x_scale) + b;
+            out[r] = (acc as f32) * (self.scales[r] * x_scale) + b;
         }
     }
 }
@@ -373,32 +446,72 @@ impl ContextLm {
     }
 }
 
+struct GruScratch {
+    x: Vec<f32>,
+    gi: Vec<f32>,
+    gh: Vec<f32>,
+}
+
+impl GruScratch {
+    fn new(d: usize) -> Self {
+        Self {
+            x: vec![0.0f32; d],
+            gi: vec![0.0f32; 3 * d],
+            gh: vec![0.0f32; 3 * d],
+        }
+    }
+}
+
 impl ContextGruModel {
     #[inline]
     fn token_id(&self, ch: char) -> usize {
         self.char_to_id.get(&ch).copied().unwrap_or(1) // 1 = <unk>
     }
 
-    fn step_layers(&self, token_id: usize, states: &mut [Vec<f32>]) {
+    fn step_layers_scratch(&self, token_id: usize, states: &mut [Vec<f32>], sc: &mut GruScratch) {
         let d = self.hidden_dim;
-        let mut x = vec![0.0f32; d];
         self.embed
-            .row_into(token_id.min(self.embed.rows - 1), &mut x);
-        let mut gi = vec![0.0f32; 3 * d];
-        let mut gh = vec![0.0f32; 3 * d];
+            .row_into(token_id.min(self.embed.rows - 1), &mut sc.x);
 
         for (layer, h) in self.layers.iter().zip(states.iter_mut()) {
-            layer.w_ih.matvec_add(&x, Some(&layer.b_ih), &mut gi);
-            layer.w_hh.matvec_add(h, Some(&layer.b_hh), &mut gh);
-            let mut h_next = vec![0.0f32; d];
-            for i in 0..d {
-                let r = sigmoid(gi[i] + gh[i]);
-                let z = sigmoid(gi[d + i] + gh[d + i]);
-                let n = (gi[2 * d + i] + r * gh[2 * d + i]).tanh();
-                h_next[i] = (1.0 - z) * n + z * h[i];
+            layer.w_ih.matvec_add(&sc.x, Some(&layer.b_ih), &mut sc.gi);
+            layer.w_hh.matvec_add(h, Some(&layer.b_hh), &mut sc.gh);
+            for (i, hi) in h.iter_mut().enumerate().take(d) {
+                let r = sigmoid(sc.gi[i] + sc.gh[i]);
+                let z = sigmoid(sc.gi[d + i] + sc.gh[d + i]);
+                let n = (sc.gi[2 * d + i] + r * sc.gh[2 * d + i]).tanh();
+                let next_val = (1.0 - z) * n + z * *hi;
+                *hi = next_val;
+                sc.x[i] = next_val;
             }
-            *h = h_next.clone();
-            x = h_next;
+        }
+    }
+
+    /// Runs a single forward pass over `chars`, returning cached hidden states BEFORE each position `pos`
+    /// so long-sentence multi-window probes never re-encode the same left context repeatedly.
+    pub fn encode_incremental_states(&self, chars: &[char], max_pos: usize) -> Vec<Vec<Vec<f32>>> {
+        let d = self.hidden_dim;
+        let mut states: Vec<Vec<f32>> = (0..self.layers.len()).map(|_| vec![0.0f32; d]).collect();
+        let mut sc = GruScratch::new(d);
+        self.step_layers_scratch(2, &mut states, &mut sc); // <bos>
+        let limit = chars.len().min(max_pos);
+        let mut snapshots = Vec::with_capacity(limit + 1);
+        snapshots.push(states.clone());
+        for &ch in &chars[..limit] {
+            self.step_layers_scratch(self.token_id(ch), &mut states, &mut sc);
+            snapshots.push(states.clone());
+        }
+        snapshots
+    }
+
+    /// Builds a `PrefixCache` directly from a pre-computed hidden state snapshot (zero prefix re-encoding).
+    pub fn prefix_from_states(&self, states: Vec<Vec<f32>>) -> PrefixCache {
+        let (base_logits, base_lse) = self.compute_logits(states.last().unwrap());
+        PrefixCache {
+            context_key: String::new(),
+            hidden_states: states,
+            base_logits,
+            base_lse,
         }
     }
 
@@ -424,12 +537,13 @@ impl ContextGruModel {
     pub fn encode_prefix(&self, context: &str) -> PrefixCache {
         let d = self.hidden_dim;
         let mut states: Vec<Vec<f32>> = (0..self.layers.len()).map(|_| vec![0.0f32; d]).collect();
+        let mut sc = GruScratch::new(d);
         // Start with <bos> (id 2), then up to last 24 chars of short-term context
-        self.step_layers(2, &mut states);
+        self.step_layers_scratch(2, &mut states, &mut sc);
         let chars: Vec<char> = context.chars().collect();
         let start = chars.len().saturating_sub(24);
         for &ch in &chars[start..] {
-            self.step_layers(self.token_id(ch), &mut states);
+            self.step_layers_scratch(self.token_id(ch), &mut states, &mut sc);
         }
         let (base_logits, base_lse) = self.compute_logits(states.last().unwrap());
         PrefixCache {
@@ -450,12 +564,13 @@ impl ContextGruModel {
     ) -> Vec<f32> {
         let start = Instant::now();
         let mut scores = vec![0.0f32; candidates.len()];
+        let mut sc = GruScratch::new(self.hidden_dim);
         // Share step-1 hidden state & logits for candidates sharing the same first character!
         type Step1Entry = (Vec<Vec<f32>>, Vec<f32>, f32);
         let mut step1_cache: HashMap<usize, Step1Entry> = HashMap::new();
 
         for (idx, &cand) in candidates.iter().enumerate() {
-            if idx > 0 && idx % 4 == 0 && start.elapsed() > budget {
+            if idx > 0 && start.elapsed() > budget {
                 break;
             }
             let chars: Vec<char> = cand.chars().collect();
@@ -472,7 +587,7 @@ impl ContextGruModel {
             // Advance 1 char (cached across homophones/phrases with identical first char)
             let (st1, l1, lse1) = step1_cache.entry(id0).or_insert_with(|| {
                 let mut st1 = prefix.hidden_states.clone();
-                self.step_layers(id0, &mut st1);
+                self.step_layers_scratch(id0, &mut st1, &mut sc);
                 let (l1, lse1) = self.compute_logits(st1.last().unwrap());
                 (st1, l1, lse1)
             });
@@ -481,12 +596,12 @@ impl ContextGruModel {
 
             if chars.len() > 2 {
                 let mut st = st1.clone();
-                self.step_layers(id1, &mut st);
+                self.step_layers_scratch(id1, &mut st, &mut sc);
                 for &ch in &chars[2..chars.len().min(12)] {
                     let (lt, lset) = self.compute_logits(st.last().unwrap());
                     let id = self.token_id(ch);
                     total_lp += lt[id] - lset;
-                    self.step_layers(id, &mut st);
+                    self.step_layers_scratch(id, &mut st, &mut sc);
                 }
             }
             let denom = chars.len().min(12) as f32;
@@ -501,7 +616,8 @@ impl ContextGruModel {
         if limit == 0 {
             return Vec::new();
         }
-        // Pick top-12 next CJK characters
+        let mut sc = GruScratch::new(self.hidden_dim);
+        // Pick top-10 next CJK characters
         let mut top1: Vec<(usize, f32)> = prefix
             .base_logits
             .iter()
@@ -523,7 +639,7 @@ impl ContextGruModel {
         let mut phrases: Vec<(String, f32)> = Vec::new();
         for &(id1, lp1) in &top1 {
             let mut st = prefix.hidden_states.clone();
-            self.step_layers(id1, &mut st);
+            self.step_layers_scratch(id1, &mut st, &mut sc);
             let (l2, lse2) = self.compute_logits(st.last().unwrap());
             let mut best2: Vec<(usize, f32)> = l2
                 .iter()
@@ -693,7 +809,7 @@ impl ContextTransformerModel {
         let mut step1_cache: HashMap<usize, Step1Tf> = HashMap::new();
 
         for (idx, &cand) in candidates.iter().enumerate() {
-            if idx > 0 && idx % 4 == 0 && start.elapsed() > budget {
+            if idx > 0 && start.elapsed() > budget {
                 break;
             }
             let cchars: Vec<char> = cand.chars().collect();

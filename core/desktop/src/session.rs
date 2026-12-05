@@ -5,8 +5,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use lexora_dictionary::{Entry, EntryKind, EntrySource, Hlc};
 use lexora_engine::{Engine, EngineError, FieldKind, InputContext, Query};
 use lexora_intelligence::{
-    canonical_frequency_key, detect_protected_entity, CandidateOrigin, FuzzyPinyinConfig,
-    IntelligenceConfig, IntelligencePipeline,
+    canonical_frequency_key, detect_protected_entity, expand_shuangpin, CandidateOrigin,
+    FuzzyPinyinConfig, IntelligenceConfig, IntelligencePipeline, ShuangpinScheme,
 };
 use lexora_rime::{RimeEngine, MAX_CANDIDATES, MAX_INPUT_BYTES};
 
@@ -72,6 +72,7 @@ pub(crate) struct Session {
     chinese: bool,
     private: bool,
     learning: bool,
+    shuangpin: ShuangpinScheme,
     raw: String,
     preedit: String,
     page: usize,
@@ -98,6 +99,7 @@ impl Session {
             chinese: true,
             private: false,
             learning: false,
+            shuangpin: ShuangpinScheme::FullPinyin,
             raw: String::new(),
             preedit: String::new(),
             page: 0,
@@ -176,6 +178,37 @@ impl Session {
 
     pub(crate) fn set_neural_model_enabled(&mut self, enabled: bool) {
         self.intelligence.config.neural_model = enabled;
+        self.intelligence.clear_caches();
+    }
+
+    pub(crate) fn set_shuangpin_xiaohe(&mut self, enabled: bool) {
+        self.reset();
+        self.shuangpin = if enabled {
+            ShuangpinScheme::Xiaohe
+        } else if self.shuangpin == ShuangpinScheme::Xiaohe {
+            ShuangpinScheme::FullPinyin
+        } else {
+            self.shuangpin
+        };
+    }
+
+    pub(crate) fn set_shuangpin_microsoft(&mut self, enabled: bool) {
+        self.reset();
+        self.shuangpin = if enabled {
+            ShuangpinScheme::Microsoft
+        } else if self.shuangpin == ShuangpinScheme::Microsoft {
+            ShuangpinScheme::FullPinyin
+        } else {
+            self.shuangpin
+        };
+    }
+
+    fn effective_input(&self) -> String {
+        if self.shuangpin == ShuangpinScheme::FullPinyin {
+            self.raw.clone()
+        } else {
+            expand_shuangpin(&self.raw, self.shuangpin)
+        }
     }
 
     pub(crate) fn load_model_verified(
@@ -337,10 +370,11 @@ impl Session {
             self.reset();
             return Ok(());
         }
+        let eff = self.effective_input();
         if self.rime_compatible() {
             let context = self.input_context();
-            let query = Query::new(&self.raw, 0, &context);
-            if restart {
+            let query = Query::new(&eff, 0, &context);
+            if restart || self.shuangpin != ShuangpinScheme::FullPinyin {
                 self.engine.candidates(&query)?;
             } else {
                 self.engine.update_composition(&query)?;
@@ -348,7 +382,7 @@ impl Session {
             self.refresh_preedit()?;
         } else {
             self.engine.reset();
-            self.preedit = self.raw.clone();
+            self.preedit = eff;
         }
         self.page = 0;
         self.read_page()
@@ -387,7 +421,8 @@ impl Session {
             return self.read_page_legacy(offset);
         }
 
-        let code = self.personalize().then(|| compact(&self.raw));
+        let eff = self.effective_input();
+        let code = self.personalize().then(|| compact(&eff));
         let manual_words: Vec<String> = code
             .as_ref()
             .and_then(|c| self.manual.get(c))
@@ -407,7 +442,7 @@ impl Session {
         let aux = &mut self.aux_engine;
 
         let mut ranked = self.intelligence.rank(
-            &self.raw,
+            &eff,
             &ctx,
             &native_texts,
             &manual_words,

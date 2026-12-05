@@ -229,3 +229,137 @@ fn compact_reports_when_a_reader_blocks_cleanup() {
     assert!(!file_contains(&path, "测试词甲"));
     SqliteStore::open(&path, codec(&k)).unwrap();
 }
+
+#[test]
+fn concurrent_encrypted_writers_preserve_learned_entries() {
+    use std::sync::Arc;
+    use std::thread;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = Arc::new(dir.path().join("concurrent.db"));
+    let key = Arc::new(SecretKey::generate().unwrap());
+    // Initialize schema once so all threads share the same encrypted key_check.
+    drop(SqliteStore::open(path.as_path(), codec(&key)).unwrap());
+
+    let handles: Vec<_> = (0..4u8)
+        .map(|tid| {
+            let path = Arc::clone(&path);
+            let key = Arc::clone(&key);
+            thread::spawn(move || {
+                let mut store = SqliteStore::open(path.as_path(), codec(&key)).unwrap();
+                let mut d = UserDictionary::new(DeviceId::from_bytes([tid + 1; 16]));
+                let t_ch = (b'a' + tid) as char;
+                for i in 0..10u8 {
+                    let i_ch = (b'a' + i) as char;
+                    let code = format!("ce shi {t_ch}{i_ch}");
+                    let text = format!("并发词{t_ch}{i_ch}");
+                    let id = d
+                        .add(
+                            EntryKind::Word,
+                            &code,
+                            &text,
+                            EntrySource::Learned,
+                            100 + u64::from(i),
+                        )
+                        .unwrap();
+                    let _ = d.record_use(&id);
+                }
+                let batch = d.take_batch();
+                // Retry briefly if SQLite WAL write lock is contended across threads.
+                let mut ok = false;
+                for _ in 0..20 {
+                    match store.write(&batch) {
+                        Ok(()) => {
+                            ok = true;
+                            break;
+                        }
+                        Err(StorageError::Sqlite(_)) => {
+                            thread::sleep(std::time::Duration::from_millis(15));
+                        }
+                        Err(other) => panic!("unexpected storage error: {other}"),
+                    }
+                }
+                assert!(ok, "concurrent writer {tid} failed after retries");
+            })
+        })
+        .collect();
+
+    for h in handles {
+        h.join().unwrap();
+    }
+
+    assert!(!file_contains(&path, "并发词"));
+    let store = SqliteStore::open(path.as_path(), codec(&key)).unwrap();
+    let snap = store.load().unwrap();
+    assert_eq!(snap.entries.len(), 40);
+}
+
+#[test]
+fn corrupted_encrypted_db_is_detected_without_overwriting() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("corrupt.db");
+    let key = SecretKey::generate().unwrap();
+    {
+        let mut s = SqliteStore::open(&path, codec(&key)).unwrap();
+        sample(&mut s);
+    }
+    // Corrupt raw file bytes on disk to simulate power loss / tampering.
+    let mut raw = std::fs::read(&path).unwrap();
+    assert!(raw.len() > 64);
+    for b in &mut raw[0..32] {
+        *b ^= 0xA5;
+    }
+    std::fs::write(&path, &raw).unwrap();
+
+    let err = SqliteStore::open(&path, codec(&key)).unwrap_err();
+    assert!(matches!(
+        err,
+        StorageError::Sqlite(_) | StorageError::Corrupt { .. }
+    ));
+    // Store must NEVER silently truncate or overwrite a corrupted DB file.
+    assert_eq!(std::fs::read(&path).unwrap(), raw);
+}
+
+#[test]
+fn clear_learned_entries_persists_tombstones_and_keeps_manual_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clear_learned.db");
+    let key = SecretKey::generate().unwrap();
+    let (manual_id, learned_id);
+    {
+        let mut s = SqliteStore::open(&path, codec(&key)).unwrap();
+        let mut d = UserDictionary::new(dev());
+        manual_id = d
+            .add(
+                EntryKind::Word,
+                "zi ding yi",
+                "自定义词",
+                EntrySource::User,
+                10,
+            )
+            .unwrap();
+        learned_id = d
+            .add(
+                EntryKind::Word,
+                "xue xi",
+                "学习词",
+                EntrySource::Learned,
+                11,
+            )
+            .unwrap();
+        d.record_use(&learned_id).unwrap();
+        s.write(&d.take_batch()).unwrap();
+
+        // Clear learned entry and persist tombstone.
+        d.delete(&learned_id, 20).unwrap();
+        s.write(&d.take_batch()).unwrap();
+    }
+    assert!(!file_contains(&path, "学习词"));
+    assert!(!file_contains(&path, "自定义词"));
+
+    let s = SqliteStore::open(&path, codec(&key)).unwrap();
+    let d = UserDictionary::from_snapshot(dev(), s.load().unwrap());
+    assert!(d.get(&manual_id).unwrap().is_live());
+    assert!(!d.get(&learned_id).unwrap().is_live());
+    assert!(d.lookup(EntryKind::Word, "xue xi").is_empty());
+}

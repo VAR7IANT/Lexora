@@ -37,3 +37,7 @@ required-features = ["native"]
 [[example]]
 name = "suite_eval"
 required-features = ["native"]
+
+[[example]]
+name = "v3_eval"
+required-features = ["native"]

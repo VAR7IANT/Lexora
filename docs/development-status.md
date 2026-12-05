@@ -4,6 +4,15 @@
 
 图例：✅ 已完成并有自动化测试 · 🟡 部分完成 · ⬜ 未开始 · ❓ 已编写但**未验证**（缺少真实设备、证书或运行环境）
 
+## 2026-12-05 v0.1.0-alpha.3 第三版内测交付（分支 `feat/v0.1.0-alpha.3`）
+
+- ✅ **PR #22 安全加固与 Alpha.2 隐私合并**：修复 6 项 P0/P1 安全与稳定性问题（OOM 分配炸弹/整数溢出防护、强制 64 位 SHA-256 校验、锁序修复、翻页缓存与选词越界保护），并合并 PR #20（Windows DPAPI 隐私学习日志加固）。
+- ✅ **10,088 条零泄漏独立大评测集**：在 `benchmarks/quality/v3_large/` 建成 14 类独立评测集（叠加历史 481 条共计 10,569 条），提供按类别 95% Wilson 置信区间与召回/排序误差拆解（详见 [training/reports/v3-ablation-report.md](../training/reports/v3-ablation-report.md)）。
+- ✅ **全新离线模型 `lexora-context-lm-v2`（6.08 MiB INT8 GRU）**：在 Colab Pro L4 GPU 上基于开源口语+百科+同音词对比语料训练（val PPL `11.740`，val 同音词 `97.87%`）；10,088 独立评测同音词及多音字 Top-1 达 **94.2%**（较传统 +13.7%，较 v1 +4.6%），历史下一词恢复 **100%**，开放域下一词较 v1 提升 3 倍，高性能核热态 P50 **0.53–0.74 ms** / P95 **6.37–6.62 ms**，单 E-core 低配核自适应熔断后 P95 **22.85 ms**，峰值内存 **30.26 MiB**。
+- ✅ **双拼与加密存储测试**：新增小鹤双拼与微软双拼（`core/intelligence/src/shuangpin.rs`）；补齐 `PersonalLearner` ↔ `UserDictionary` 同步/落盘/清除桥接与加密 SQLite 并发/损坏/墓碑 11 项集成测试。
+- ✅ **Windows x64 离线安装包与探测验证**：完成 `LexoraTip.dll`、`LexoraSettings.exe`（全部 7 项独立算法开关 + 双拼 + 单按 Shift 切换）、`LexoraProbe.exe` `/W4 /WX` 编译与 Inno Setup 7 离线安装包构建（内置验签模型 + 升级保留用户数据 + 卸载确认对话框）。
+- ❓ **待真机交互验收**：真实 Windows 10/11 宿主应用（记事本/Edge/Chrome/VS Code/Office/微信）交互焦点、高 DPI 多屏光标跟随与 Wireshark 断网抓包验收（详见 [docs/windows-acceptance-checklist.md](windows-acceptance-checklist.md) 与 [docs/security-privacy-audit-alpha3.md](security-privacy-audit-alpha3.md)）。
+
 ## 2026-12-05 主线接管
 
 main `90b861d` 已包含 PR #19 和 Alpha.2：英文词频学习、退格/撤销保护、Caps Lock 和设置进程中的手动更新器。此前“学习仅会话内存”的描述仅适用于 Alpha.1；Windows 已有 DPAPI 加密学习文件和恢复载入，尚未接通通用个人词库的 SQLite/系统密钥库管理界面。

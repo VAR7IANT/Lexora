@@ -39,19 +39,23 @@ static CLI_COMMANDS: &[&str] = &[
     "diff",
     "docker",
     "echo",
+    "ffmpeg",
     "find",
     "grep",
     "gzip",
     "head",
     "htop",
     "ifconfig",
+    "iptables",
     "java",
+    "journalctl",
     "kill",
     "kubectl",
     "less",
     "lsof",
     "make",
     "mkdir",
+    "msbuild",
     "nano",
     "netstat",
     "nginx",
@@ -62,6 +66,8 @@ static CLI_COMMANDS: &[&str] = &[
     "pacman",
     "ping",
     "pnpm",
+    "powershell",
+    "pytest",
     "python",
     "python3",
     "redis",
@@ -149,9 +155,20 @@ pub fn detect_protected_entity(raw: &str) -> Option<EntityKind> {
         return Some(EntityKind::ProductModel);
     }
 
-    // 8. CLI commands
+    // 8. CLI commands (exact match or command followed by explicit `-` / `--` flags)
     if CLI_COMMANDS.binary_search(&lower.as_str()).is_ok() {
         return Some(EntityKind::CliCommand);
+    }
+    if let Some((cmd, args)) = lower.split_once(' ') {
+        let trimmed_args = args.trim_start();
+        let short_cli = matches!(
+            cmd,
+            "tar" | "git" | "ssh" | "scp" | "sed" | "awk" | "cat" | "ls" | "rm" | "cp" | "mv"
+        );
+        if (CLI_COMMANDS.binary_search(&cmd).is_ok() || short_cli) && trimmed_args.starts_with('-')
+        {
+            return Some(EntityKind::CliCommand);
+        }
     }
 
     None

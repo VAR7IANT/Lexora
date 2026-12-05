@@ -46,6 +46,10 @@ pub fn is_syllable(s: &str) -> bool {
     SYLLABLES.binary_search(&s).is_ok()
 }
 
+pub fn lookup_static_syllable(s: &str) -> Option<&'static str> {
+    SYLLABLES.binary_search(&s).ok().map(|idx| SYLLABLES[idx])
+}
+
 /// Checks whether `raw` (lowercase ASCII, optional `'`) decomposes cleanly into valid syllables
 /// WITHOUT suspicious bare-vowel artifacts (e.g. `nihaoo -> ni+hao+o`, `nioa -> ni+o+a`,
 /// `kaifaa -> kai+fa+a`, `bucuoo -> bu+cuo+o`).
@@ -150,6 +154,46 @@ fn syllable_rarity_penalty(s: &str) -> f32 {
         "lo" | "den" | "kei" | "tei" | "zhei" | "shei" | "rua" | "chua" | "dia" | "nou" | "nun"
         | "fo" | "fou" | "pou" | "miu" | "weng" => 0.40,
         _ => 0.0,
+    }
+}
+
+/// Returns `Some(seg_count)` when `s` is a valid mixed jianpin sequence (a mix of >=1 full pinyin
+/// syllables and >=1 consonant initials excluding bare vowels a/e/i/o/u/v, e.g., `zhongxy` -> 3,
+/// `yitdw` -> 4, `yizf` -> 3). Returns `None` for typos containing bare vowels like `dainnao`.
+pub fn mixed_jianpin_segments(s: &str) -> Option<usize> {
+    let n = s.len();
+    if !(3..=16).contains(&n) || !s.bytes().all(|b| b.is_ascii_lowercase()) {
+        return None;
+    }
+    // dp[i] = Some((total_segments, has_full_syl, has_initial))
+    let mut dp: Vec<Option<(usize, bool, bool)>> = vec![None; n + 1];
+    dp[0] = Some((0, false, false));
+    for i in 0..n {
+        let Some((segs, has_full, has_init)) = dp[i] else {
+            continue;
+        };
+        let b = s.as_bytes()[i];
+        // Transition 1: single consonant initial ONLY (exclude vowels a/e/i/o/u/v so typos don't match)
+        if !matches!(b, b'a' | b'e' | b'i' | b'o' | b'u' | b'v') {
+            let cand = (segs + 1, has_full, true);
+            if dp[i + 1].is_none_or(|cur| cand.0 < cur.0) {
+                dp[i + 1] = Some(cand);
+            }
+        }
+        // Transition 2: full pinyin syllable (len >= 2)
+        let max_len = (n - i).min(6);
+        for len in 2..=max_len {
+            if is_syllable(&s[i..i + len]) {
+                let cand = (segs + 1, true, has_init);
+                if dp[i + len].is_none_or(|cur| cand.0 < cur.0) {
+                    dp[i + len] = Some(cand);
+                }
+            }
+        }
+    }
+    match dp[n] {
+        Some((segs, true, true)) if (2..=6).contains(&segs) => Some(segs),
+        _ => None,
     }
 }
 

@@ -385,12 +385,98 @@ fn intelligence_features_toggles_context_and_corrupt_model_fallback() {
     assert_eq!(lexora_reset(session), 0);
     assert_eq!(lexora_option(session, 5, 0), 0);
 
-    // 6. Master intelligence toggle disables enhancements and falls back to pure native Rime
+    // 6. Shuangpin schemes (Xiaohe & Microsoft) decode cleanly into native Rime composition
+    assert_eq!(lexora_option(session, 8, 1), 0); // Xiaohe: ni + hc (hao) = 你好
+    type_code(session, "nihc");
+    assert_eq!(text(session, 2, 0), "你好");
+    assert_eq!(lexora_reset(session), 0);
+    assert_eq!(lexora_option(session, 8, 0), 0);
+
+    assert_eq!(lexora_option(session, 9, 1), 0); // Microsoft: ni + hk (hao) = 你好
+    type_code(session, "nihk");
+    assert_eq!(text(session, 2, 0), "你好");
+    assert_eq!(lexora_reset(session), 0);
+    assert_eq!(lexora_option(session, 9, 0), 0);
+
+    // 7. Master intelligence toggle disables enhancements and falls back to pure native Rime
     assert_eq!(lexora_option(session, 3, 0), 0);
     type_code(session, "nihao");
     assert_eq!(text(session, 2, 0), "你好");
     assert_eq!(lexora_reset(session), 0);
     assert_eq!(lexora_option(session, 3, 1), 0);
 
+    assert_eq!(lexora_close(session), 0);
+}
+
+#[test]
+fn long_running_stability_and_isolation_stress_test() {
+    let bundle = shared_bundle();
+    let path = bundle.to_str().unwrap();
+    let mut session = 0;
+    assert_eq!(
+        unsafe { lexora_open(path.as_ptr(), path.len() as u32, &mut session) },
+        0
+    );
+    assert_eq!(lexora_set_scope(session, 1), 0);
+
+    let samples = [
+        "nihao",
+        "zhongguo",
+        "jntq",
+        "aiwangguan",
+        "diannao",
+        "shishi",
+        "chengxuyuan",
+        "gongshi",
+    ];
+    let mut total_keys = 0usize;
+    for cycle in 0..100 {
+        let code = samples[cycle % samples.len()];
+        // Toggle privacy / sensitive scope periodically to verify zero state leak or crash
+        if cycle % 25 == 0 {
+            assert_eq!(lexora_set_scope(session, 2), 0);
+            let mut pw_state = LexoraState::default();
+            for b in b"secret" {
+                assert_eq!(
+                    unsafe { lexora_event(session, 1, u32::from(*b), &mut pw_state) },
+                    0
+                );
+                // Password fields must NEVER intercept or compose user keystrokes
+                assert_eq!(pw_state.flags & 3, 0);
+            }
+            assert_eq!(text(session, 4, 0), "");
+            assert_eq!(lexora_reset(session), 0);
+            assert_eq!(lexora_set_scope(session, 1), 0);
+            total_keys += 6;
+        }
+        if cycle % 20 == 0 {
+            assert_eq!(lexora_option(session, 2, 1), 0);
+            type_code(session, "yinsi");
+            assert_eq!(lexora_reset(session), 0);
+            assert_eq!(lexora_option(session, 2, 0), 0);
+            total_keys += 5;
+        }
+        let ctx = "今天我们要讨论这个";
+        assert_eq!(
+            unsafe { lexora_set_context(session, ctx.as_ptr(), ctx.len() as u32) },
+            0
+        );
+        let mut state = LexoraState::default();
+        for b in code.bytes() {
+            assert_eq!(
+                unsafe { lexora_event(session, 1, u32::from(b), &mut state) },
+                0
+            );
+            total_keys += 1;
+        }
+        // Page forward/back and reset cleanly
+        let _ = unsafe { lexora_event(session, 7, 0, &mut state) };
+        let _ = unsafe { lexora_event(session, 6, 0, &mut state) };
+        assert_eq!(lexora_reset(session), 0);
+    }
+    assert!(total_keys >= 650);
+    // Session remains completely healthy after stress cycles
+    type_code(session, "nihao");
+    assert_eq!(text(session, 2, 0), "你好");
     assert_eq!(lexora_close(session), 0);
 }

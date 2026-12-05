@@ -157,6 +157,8 @@ pub extern "C" fn lexora_option(id: u64, option: u32, enabled: u32) -> i32 {
                 5 => session.set_traditional(flag),
                 6 => session.set_next_word_enabled(flag),
                 7 => session.set_neural_model_enabled(flag),
+                8 => session.set_shuangpin_xiaohe(flag),
+                9 => session.set_shuangpin_microsoft(flag),
                 _ => return Err(INVALID),
             }
             Ok(0)

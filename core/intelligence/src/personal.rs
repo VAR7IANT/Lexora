@@ -7,7 +7,9 @@
 
 use std::collections::HashMap;
 
-use lexora_engine::InputContext;
+use lexora_dictionary::{EntryKind, EntrySource, UserDictionary};
+use lexora_engine::{FieldKind, InputContext};
+use serde::{Deserialize, Serialize};
 
 use crate::lexicon::Domain;
 
@@ -51,6 +53,16 @@ struct PendingLearn {
     domain: Option<Domain>,
     was_non_top1: bool,
     timestamp_sec: u64,
+}
+
+/// Compact serializable snapshot of a learned entry (never contains sentences or raw keystrokes).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PersonalRecord {
+    pub code: String,
+    pub text: String,
+    pub count: u32,
+    pub last_used_sec: u64,
+    pub correction_boost: f32,
 }
 
 /// Local personalized learning state compatible with Lexora's encrypted storage & sync model.
@@ -251,6 +263,103 @@ impl PersonalLearner {
     pub fn entry_count(&self) -> usize {
         self.word_entries
     }
+
+    /// Exports compact word-frequency records for encrypted local backup or diagnostics.
+    pub fn export_records(&self) -> Vec<PersonalRecord> {
+        let mut out = Vec::with_capacity(self.word_entries);
+        for (code, words) in &self.words {
+            for (text, stat) in words {
+                if stat.count > 0 {
+                    out.push(PersonalRecord {
+                        code: code.clone(),
+                        text: text.clone(),
+                        count: stat.count,
+                        last_used_sec: stat.last_used_sec,
+                        correction_boost: stat.correction_boost,
+                    });
+                }
+            }
+        }
+        out.sort_by(|a, b| a.code.cmp(&b.code).then_with(|| a.text.cmp(&b.text)));
+        out
+    }
+
+    /// Hydrates `PersonalLearner` from a persisted `UserDictionary` (backed by encrypted `SqliteStore`).
+    /// Skips deleted/blocked entries and respects `MAX_WORD_ENTRIES`.
+    pub fn sync_from_dictionary(&mut self, dict: &UserDictionary, now_sec: u64) -> usize {
+        let normal = InputContext::new(FieldKind::Normal, false);
+        let mut loaded = 0usize;
+        for entry in dict.entries() {
+            if !entry.is_candidate() || entry.kind != EntryKind::Word {
+                continue;
+            }
+            let freq = entry.freq.total().min(u64::from(u32::MAX)) as u32;
+            let count = freq.max(1);
+            let boost = *entry.weight_adjust.get() > 0;
+            let ts_sec = (entry.created.wall_ms / 1000).min(now_sec);
+            let code: String = entry
+                .code
+                .chars()
+                .filter(char::is_ascii_lowercase)
+                .collect();
+            if self.record_direct(
+                &normal,
+                &code,
+                &entry.text,
+                count,
+                boost,
+                None,
+                None,
+                ts_sec,
+            ) {
+                loaded += 1;
+            }
+        }
+        loaded
+    }
+
+    /// Persists learned word frequencies and active-correction boosts into `UserDictionary`
+    /// so `SqliteStore` (`XChaChaCodec`) can commit them atomically across restarts.
+    pub fn flush_to_dictionary(&self, dict: &mut UserDictionary, wall_ms: u64) -> usize {
+        let mut written = 0usize;
+        for (code, words) in &self.words {
+            for (text, stat) in words {
+                if stat.count == 0 || !is_learnable_token(text) {
+                    continue;
+                }
+                if let Ok(id) = dict.add(EntryKind::Word, code, text, EntrySource::Learned, wall_ms)
+                {
+                    let existing = dict.get(&id).map_or(0, |e| e.freq.total());
+                    let target = u64::from(stat.count);
+                    if target > existing {
+                        let _ = dict.add_imported_freq(&id, target - existing);
+                    }
+                    if stat.correction_boost > 0.0 {
+                        let adj = (stat.correction_boost * 100.0).round() as i32;
+                        let _ = dict.set_weight_adjust(&id, adj, wall_ms);
+                    }
+                    written += 1;
+                }
+            }
+        }
+        written
+    }
+
+    /// Deletes all `EntrySource::Learned` entries from `UserDictionary` (preserving manual user words).
+    pub fn clear_dictionary_learned(dict: &mut UserDictionary, wall_ms: u64) -> usize {
+        let ids: Vec<_> = dict
+            .entries()
+            .filter(|e| e.is_live() && e.source == EntrySource::Learned)
+            .map(|e| e.id)
+            .collect();
+        let mut removed = 0usize;
+        for id in ids {
+            if dict.delete(&id, wall_ms).is_ok() {
+                removed += 1;
+            }
+        }
+        removed
+    }
 }
 
 /// Checks if a token is safe & compact to learn (1-6 CJK chars, or 3-24 ASCII letters).
@@ -302,5 +411,74 @@ mod tests {
         let fresh = learner.score(&normal, "ceshi", "测试", None, None, 1100);
         let decayed = learner.score(&normal, "ceshi", "测试", None, None, 1000 + 30 * 86400);
         assert!(fresh > decayed && decayed > 0.0);
+    }
+
+    #[test]
+    fn dictionary_persistence_roundtrip_restart_and_clear() {
+        use lexora_dictionary::{DeviceId, MemoryStore, Store};
+
+        let dev = DeviceId::from_bytes([7u8; 16]);
+        let mut store = MemoryStore::default();
+        let mut dict = UserDictionary::new(dev);
+
+        // User also has a manual custom word that must survive clearing learned stats
+        let manual_id = dict
+            .add(
+                EntryKind::Word,
+                "zidingyi",
+                "自定义词",
+                EntrySource::User,
+                1000,
+            )
+            .unwrap();
+
+        let mut learner = PersonalLearner::new();
+        let normal = InputContext::default();
+        assert!(learner.record_direct(&normal, "diannao", "电脑", 4, true, None, None, 2000));
+        assert!(learner.record_direct(&normal, "neicun", "内存", 2, false, None, None, 2000));
+
+        let written = learner.flush_to_dictionary(&mut dict, 2_000_000);
+        assert_eq!(written, 2);
+        store.write(&dict.take_batch()).unwrap();
+
+        // Simulate full process restart: reload snapshot into fresh dictionary & fresh PersonalLearner
+        let reloaded_dict = UserDictionary::from_snapshot(dev, store.load().unwrap());
+        let mut restarted = PersonalLearner::new();
+        let hydrated = restarted.sync_from_dictionary(&reloaded_dict, 2500);
+        assert!(hydrated >= 2);
+        assert!(restarted.score(&normal, "diannao", "电脑", None, None, 2600) > 1.0);
+
+        // Clear all learned entries while preserving manual user dictionary entries
+        let mut dict2 = reloaded_dict;
+        let removed = PersonalLearner::clear_dictionary_learned(&mut dict2, 3_000_000);
+        assert_eq!(removed, 2);
+        assert!(dict2.get(&manual_id).unwrap().is_live());
+    }
+
+    #[test]
+    fn duplicate_flush_is_idempotent_and_privacy_never_flushes() {
+        use lexora_dictionary::DeviceId;
+
+        let dev = DeviceId::from_bytes([11u8; 16]);
+        let mut dict = UserDictionary::new(dev);
+        let mut learner = PersonalLearner::new();
+
+        // Password and privacy contexts must never write anything into learner or dictionary.
+        let pw = InputContext::new(FieldKind::Password, false);
+        let priv_ctx = InputContext::new(FieldKind::Normal, true);
+        assert!(!learner.record_direct(&pw, "mima", "密码", 3, true, None, None, 1000));
+        assert!(!learner.record_direct(&priv_ctx, "yinsi", "隐私", 3, true, None, None, 1000));
+        assert_eq!(learner.flush_to_dictionary(&mut dict, 1_000_000), 0);
+        assert_eq!(dict.len(), 0);
+
+        // Repeated flush of the same active-correction word must stay idempotent (1 entry, not 2).
+        let normal = InputContext::default();
+        assert!(learner.record_direct(&normal, "suanfa", "算法", 2, true, None, None, 2000));
+        assert_eq!(learner.flush_to_dictionary(&mut dict, 2_000_000), 1);
+        assert_eq!(learner.flush_to_dictionary(&mut dict, 2_000_001), 1);
+        assert_eq!(dict.len(), 1);
+        let entry = dict.lookup(EntryKind::Word, "suanfa")[0];
+        assert_eq!(entry.freq.total(), 2);
+        assert!(*entry.weight_adjust.get() > 0);
     }
 }

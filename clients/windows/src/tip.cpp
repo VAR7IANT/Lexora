@@ -284,8 +284,11 @@ public:
                 return hr;
             }
             add_langbar_button();
+            install_dir_ = path;
             clear_generation_ = read_setting(L"ClearGeneration");
             private_ = read_setting(L"Private") != 0;
+            load_bundled_model_if_present();
+            sync_algorithm_options();
             hydrate_learned_if_needed();
             return hr;
         } catch (...) {
@@ -320,9 +323,19 @@ public:
         *eaten = FALSE;
         if (!session_ || !context) return S_OK;
         if (input_disabled(context)) {
+            shift_tap_armed_ = false;
             *eaten = composition_ != nullptr;
             return S_OK;
         }
+        if (vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT) {
+            const auto down = [](int k) { return GetKeyState(k) < 0; };
+            if (!down(VK_CONTROL) && !down(VK_MENU) && !down(VK_LWIN) && !down(VK_RWIN) &&
+                read_setting(L"ShiftToggleOff") == 0) {
+                shift_tap_armed_ = true;
+            }
+            return S_OK;
+        }
+        shift_tap_armed_ = false;
         const auto key = map_key(vk);
         if (key.kind) {
             *eaten = api_.lexora_would_handle(session_, key.kind, key.value) > 0 ||
@@ -337,6 +350,8 @@ public:
         if (!eaten) return E_POINTER;
         *eaten = FALSE;
         if (!session_ || !context) return S_OK;
+        if (vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT) return S_OK;
+        shift_tap_armed_ = false;
         const auto key = map_key(vk);
         if (!key.kind && !composition_) return S_OK;
         try {
@@ -349,13 +364,33 @@ public:
         }
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE OnTestKeyUp(ITfContext*, WPARAM, LPARAM, BOOL* eaten) override {
+    HRESULT STDMETHODCALLTYPE OnTestKeyUp(ITfContext* context, WPARAM vk, LPARAM, BOOL* eaten) override {
         if (!eaten) return E_POINTER;
         *eaten = FALSE;
+        if (shift_tap_armed_ && (vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT) &&
+            session_ && context && !input_disabled(context) &&
+            read_setting(L"ShiftToggleOff") == 0) {
+            *eaten = TRUE;
+        }
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE OnKeyUp(ITfContext* context, WPARAM key, LPARAM lparam, BOOL* eaten) override {
-        return OnTestKeyUp(context, key, lparam, eaten);
+    HRESULT STDMETHODCALLTYPE OnKeyUp(ITfContext* context, WPARAM vk, LPARAM, BOOL* eaten) override {
+        if (!eaten) return E_POINTER;
+        *eaten = FALSE;
+        if (!shift_tap_armed_ || (vk != VK_SHIFT && vk != VK_LSHIFT && vk != VK_RSHIFT)) return S_OK;
+        shift_tap_armed_ = false;
+        if (!session_ || !context || input_disabled(context) || read_setting(L"ShiftToggleOff") != 0)
+            return S_OK;
+        try {
+            BOOL accepted = FALSE;
+            const Key toggle_key{LEXORA_TOGGLE, 0};
+            auto hr = request(context, client_, TF_ES_SYNC | TF_ES_READWRITE,
+                              [&](TfEditCookie ec) { return edit_key(context, ec, vk, toggle_key, &accepted); });
+            if (SUCCEEDED(hr)) *eaten = accepted;
+        } catch (...) {
+            cancel_focus();
+        }
+        return S_OK;
     }
     HRESULT STDMETHODCALLTYPE OnPreservedKey(ITfContext*, REFGUID, BOOL* eaten) override {
         if (!eaten) return E_POINTER;
@@ -485,9 +520,70 @@ private:
         popup_.hide();
     }
 
+    void load_bundled_model_if_present() noexcept {
+        if (!session_ || !api_.lexora_load_model || install_dir_.empty()) return;
+        try {
+            const std::wstring sha_path = install_dir_ + L"models\\lexora-context-lm.sha256";
+            const std::wstring model_path = install_dir_ + L"models\\lexora-context-lm.lxmd";
+            HANDLE fh = CreateFileW(sha_path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (fh == INVALID_HANDLE_VALUE) return;
+            char buf[128]{};
+            DWORD read_bytes = 0;
+            const BOOL ok = ReadFile(fh, buf, sizeof(buf) - 1, &read_bytes, nullptr);
+            CloseHandle(fh);
+            if (!ok || read_bytes < 64) return;
+            std::string sha;
+            for (DWORD i = 0; i < read_bytes && sha.size() < 64; ++i) {
+                const char ch = buf[i];
+                if ((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')) {
+                    sha.push_back(ch);
+                } else if (!sha.empty()) {
+                    break;
+                }
+            }
+            if (sha.size() != 64) return;
+            const std::string mp_utf8 = to_utf8(model_path);
+            if (mp_utf8.empty()) return;
+            // Mandatory 64-hex SHA-256 verification; failure leaves native Rime unaffected.
+            api_.lexora_load_model(
+                session_,
+                reinterpret_cast<const uint8_t*>(mp_utf8.data()),
+                static_cast<uint32_t>(mp_utf8.size()),
+                reinterpret_cast<const uint8_t*>(sha.data()),
+                static_cast<uint32_t>(sha.size()));
+        } catch (...) {}
+    }
+
+    void sync_algorithm_options() noexcept {
+        if (!session_) return;
+        const uint32_t intel = read_setting(L"IntelligenceOff") == 0 ? 1u : 0u;
+        const uint32_t fuzzy = read_setting(L"FuzzyPinyin") != 0 ? 1u : 0u;
+        const uint32_t trad = read_setting(L"Traditional") != 0 ? 1u : 0u;
+        const uint32_t nextw = read_setting(L"NextWordOff") == 0 ? 1u : 0u;
+        const uint32_t neural = read_setting(L"NeuralModelOff") == 0 ? 1u : 0u;
+        const DWORD sp = read_setting(L"Shuangpin");
+        api_.lexora_option(session_, LEXORA_INTELLIGENCE, intel);
+        api_.lexora_option(session_, LEXORA_FUZZY_PINYIN, fuzzy);
+        api_.lexora_option(session_, LEXORA_TRADITIONAL, trad);
+        api_.lexora_option(session_, LEXORA_NEXT_WORD, nextw);
+        api_.lexora_option(session_, LEXORA_NEURAL_MODEL, neural);
+        if (sp != shuangpin_scheme_) {
+            shuangpin_scheme_ = sp;
+            api_.lexora_option(session_, LEXORA_SHUANGPIN_XIAOHE, sp == 1 ? 1u : 0u);
+            api_.lexora_option(session_, LEXORA_SHUANGPIN_MS, sp == 2 ? 1u : 0u);
+        }
+    }
+
     void cancel_focus() noexcept {
+        shift_tap_armed_ = false;
         discard_pending_learn();
-        if (session_) api_.lexora_reset(session_);
+        if (session_) {
+            api_.lexora_reset(session_);
+            // Always clear volatile short-term context on focus/application switch so
+            // App A text can never leak into App B or into a password field.
+            if (api_.lexora_set_context) api_.lexora_set_context(session_, nullptr, 0);
+        }
         scope_ = LEXORA_UNKNOWN;
         in_password_ = false;
         hint_.hide();
@@ -650,6 +746,7 @@ private:
         api_.lexora_set_scope(session_, scope_);
         api_.lexora_option(session_, LEXORA_PRIVATE, private_);
         api_.lexora_option(session_, LEXORA_LEARNING, learning);
+        sync_algorithm_options();
         hydrate_learned_if_needed();
         if (!key.kind || field == LEXORA_SENSITIVE) {
             if (composition_) {
@@ -910,6 +1007,9 @@ private:
     bool in_password_ = false;
     bool segment_selected_ = false;
     bool hydrated_ = false;
+    bool shift_tap_armed_ = false;
+    DWORD shuangpin_scheme_ = 0;
+    std::wstring install_dir_;
     std::wstring raw_code_;
     lexora_learning::PendingLearning pending_learn_;
     ComPtr<ITfContext> pending_context_;

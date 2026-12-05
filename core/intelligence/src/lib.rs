@@ -14,10 +14,12 @@ pub mod personal;
 pub mod pinyin;
 pub mod predict;
 pub mod rerank;
+pub mod shuangpin;
 pub mod traditional;
 
+use std::collections::VecDeque;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use lexora_engine::InputContext;
 
@@ -31,11 +33,12 @@ pub use model::{
 };
 pub use personal::PersonalLearner;
 pub use pinyin::{
-    correct_pinyin, is_full_pinyin, is_jianpin_like, is_natural_full_pinyin, segment_pinyin,
-    PinyinCorrection,
+    correct_pinyin, is_full_pinyin, is_jianpin_like, is_natural_full_pinyin,
+    mixed_jianpin_segments, segment_pinyin, PinyinCorrection,
 };
 pub use predict::predict_next_words;
 pub use rerank::{rerank_candidates, CandidateOrigin, RankableCandidate};
+pub use shuangpin::{expand_shuangpin, ShuangpinScheme};
 pub use traditional::{canonical_frequency_key, simplified_to_traditional};
 
 /// A resolved candidate returned by the intelligence pipeline, retaining native Rime
@@ -48,6 +51,20 @@ pub struct FinalCandidate {
     pub score: f32,
 }
 
+const RANK_CACHE_CAP: usize = 64;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RankCacheKey {
+    raw: String,
+    ctx_tail: String,
+    fuzzy: bool,
+    trad: bool,
+    neural: bool,
+    native_top: String,
+    native_len: usize,
+    personal_entries: usize,
+}
+
 /// Complete offline intelligence coordinator owned by a desktop/mobile input session.
 #[derive(Debug)]
 pub struct IntelligencePipeline {
@@ -57,6 +74,9 @@ pub struct IntelligencePipeline {
     pub model: Option<LoadedModelBundle>,
     prefix_cache: Option<LmPrefixCache>,
     short_context: String,
+    rank_cache: VecDeque<(RankCacheKey, Vec<FinalCandidate>)>,
+    ema_neural_us: f32,
+    low_cpu_cooldown: u8,
 }
 
 impl Default for IntelligencePipeline {
@@ -74,7 +94,16 @@ impl IntelligencePipeline {
             model: None,
             prefix_cache: None,
             short_context: String::new(),
+            rank_cache: VecDeque::with_capacity(RANK_CACHE_CAP),
+            ema_neural_us: 0.0,
+            low_cpu_cooldown: 0,
         }
+    }
+
+    /// Clears transient caches (called automatically on model reload, privacy change, or learning update).
+    pub fn clear_caches(&mut self) {
+        self.rank_cache.clear();
+        self.prefix_cache = None;
     }
 
     /// Loads an `LXMD v1` offline model bundle with mandatory 64-hex SHA-256 verification.
@@ -85,7 +114,8 @@ impl IntelligencePipeline {
     ) -> Result<(), ModelError> {
         let bundle = LoadedModelBundle::load_file_verified(path, expected_sha256)?;
         self.model = Some(bundle);
-        self.prefix_cache = None;
+        self.clear_caches();
+        self.ema_neural_us = 0.0;
         Ok(())
     }
 
@@ -98,7 +128,8 @@ impl IntelligencePipeline {
     ) -> Result<(), ModelError> {
         let bundle = LoadedModelBundle::load_file(path, expected_sha256)?;
         self.model = Some(bundle);
-        self.prefix_cache = None;
+        self.clear_caches();
+        self.ema_neural_us = 0.0;
         Ok(())
     }
 
@@ -149,7 +180,7 @@ impl IntelligencePipeline {
 
     pub fn clear_short_context(&mut self) {
         self.short_context.clear();
-        self.prefix_cache = None;
+        self.clear_caches();
     }
 
     pub fn short_context(&self, ctx: &InputContext) -> Option<&str> {
@@ -200,6 +231,34 @@ impl IntelligencePipeline {
             .collect();
         let active_ctx = self.short_context(ctx).map(ToOwned::to_owned);
         let has_context = active_ctx.is_some();
+
+        // Bounded repeat-input cache (strictly disabled & cleared in sensitive/privacy mode and when manual words are present)
+        let cache_key = if ctx.may_keep_context() && manual_words.is_empty() && raw.len() <= 48 {
+            Some(RankCacheKey {
+                raw: raw.to_owned(),
+                ctx_tail: active_ctx.clone().unwrap_or_default(),
+                fuzzy: self.config.fuzzy_pinyin.enabled,
+                trad: self.config.traditional_chinese,
+                neural: self.config.neural_model && self.model.is_some(),
+                native_top: native_candidates.first().cloned().unwrap_or_default(),
+                native_len: native_candidates.len(),
+                personal_entries: self.personal.entry_count(),
+            })
+        } else {
+            if !ctx.may_keep_context() {
+                self.rank_cache.clear();
+            }
+            None
+        };
+        if let Some(ref key) = cache_key {
+            if let Some(pos) = self.rank_cache.iter().position(|(k, _)| k == key) {
+                let entry = self.rank_cache.remove(pos).unwrap();
+                let res = entry.1.clone();
+                self.rank_cache.push_back(entry);
+                return res;
+            }
+        }
+
         let active_domains = self.lexicon.active_domains(active_ctx.as_deref());
         let prev_word = active_ctx.as_deref().and_then(trailing_word);
 
@@ -247,9 +306,9 @@ impl IntelligencePipeline {
             }
         }
 
-        // 3. Mixed Chinese-English segmentation & composition
+        // 3. Mixed Chinese-English segmentation & composition (capped at 40 chars to prevent DoS)
         let mut produced_mixed = false;
-        if self.config.mixed_en_zh && !raw.contains('\'') {
+        if self.config.mixed_en_zh && !raw.contains('\'') && compact.len() <= 40 {
             if let Some(plan) = segment_mixed(&compact) {
                 if let Some(composed) =
                     compose_mixed_plan(&plan, &self.lexicon, &mut lookup_rime_alt)
@@ -278,24 +337,42 @@ impl IntelligencePipeline {
         // 4. Native Rime candidates (preserve exact native_index!)
         let is_exact_py = is_natural_full_pinyin(&compact);
         let is_jp = is_jianpin_like(&compact);
+        let is_mixed_jp = !is_exact_py
+            && !is_jp
+            && mixed_jianpin_segments(&compact).is_some_and(|segs| {
+                native_candidates
+                    .first()
+                    .is_some_and(|c| c.chars().count() == segs)
+            });
         for (rank, text) in native_candidates.iter().enumerate() {
+            let base_prior = 9.0 - (rank as f32 * 0.15).min(4.0);
             let lexicon_prior = if let Some(bundle) = self
                 .model
                 .as_ref()
                 .filter(|b| !b.bigram.unigram_logp.is_empty())
             {
                 match bundle.bigram.unigram_logp.get(text) {
-                    Some(&uni) => (uni + 15.0).clamp(1.5, 11.5),
-                    // Word absent from the 25k Wikipedia unigram table is rare/obscure;
-                    // give a modest fallback strictly below common vocabulary!
-                    None => (2.0 - (rank as f32 * 0.15)).max(0.2),
+                    Some(&uni) => {
+                        let corpus_prior = (uni + 15.0).clamp(3.0, 11.5);
+                        base_prior * 0.55 + corpus_prior * 0.45
+                    }
+                    // Multi-char phrases, modern slang, idioms, and regional terms are often
+                    // absent from compact word unigram tables; preserve Rime's strong rank prior
+                    // instead of penalizing valid OOV phrases.
+                    None => {
+                        if text.chars().count() >= 3 {
+                            base_prior
+                        } else {
+                            (base_prior * 0.80).max(2.5)
+                        }
+                    }
                 }
             } else {
-                9.0 - (rank as f32 * 0.15).min(4.0)
+                base_prior
             };
-            // If raw input is NOT natural full pinyin (typo/broken abbrev), Rime's #0 is often
-            // garbled partial-syllable output (e.g., "干呕凝固中欧"), so downweight its anchor!
-            let effective_rank = if !is_exact_py && !is_jp {
+            // If raw input is NOT natural full pinyin and NOT jianpin/mixed-jianpin, Rime's #0 is
+            // often garbled partial-syllable output, so downweight its anchor.
+            let effective_rank = if !is_exact_py && !is_jp && !is_mixed_jp {
                 rank + 3
             } else if self.config.fuzzy_pinyin.enabled {
                 rank + 1
@@ -307,14 +384,26 @@ impl IntelligencePipeline {
                 origin: CandidateOrigin::NativeRime(rank),
                 rime_rank: Some(effective_rank),
                 lexicon_prior,
-                pinyin_match: if is_exact_py { 1.0 } else { 0.45 },
-                completeness: if is_exact_py { 1.0 } else { 0.55 },
+                pinyin_match: if is_exact_py || is_mixed_jp {
+                    1.0
+                } else {
+                    0.45
+                },
+                completeness: if is_exact_py || is_mixed_jp {
+                    1.0
+                } else {
+                    0.55
+                },
                 context_lm_score: 0.0,
                 bigram_score: 0.0,
                 domain_boost: 0.0,
                 personal_score: 0.0,
                 recency_score: 0.0,
-                correction_confidence: if is_exact_py { 1.0 } else { 0.45 },
+                correction_confidence: if is_exact_py || is_mixed_jp {
+                    1.0
+                } else {
+                    0.45
+                },
                 mixed_confidence: 0.0,
                 length_feature: (text.chars().count() as f32 / 8.0).min(1.0),
             });
@@ -381,12 +470,16 @@ impl IntelligencePipeline {
                 .iter()
                 .any(|m| m.exact_pinyin);
         let should_correct = !produced_mixed
+            && !is_mixed_jp
             && detect_protected_entity(raw).is_none()
             && canonical_english(&compact).is_none()
             && ((self.config.pinyin_correction
                 && (!is_exact_py || (!exact_lex_match && compact.len() >= 5)))
                 || self.config.fuzzy_pinyin.enabled);
-        if should_correct && compact.bytes().all(|b| b.is_ascii_lowercase()) && compact.len() >= 4 {
+        if should_correct
+            && compact.bytes().all(|b| b.is_ascii_lowercase())
+            && (4..=22).contains(&compact.len())
+        {
             let max_corr = if self.config.fuzzy_pinyin.enabled {
                 10
             } else {
@@ -459,17 +552,24 @@ impl IntelligencePipeline {
         }
 
         // 6b. Long-sentence neural homophone recall & bidirectional context refinement
-        // Rime's static bigram Viterbi outputs only 1 full-sentence path; when a neural
-        // Context LM is loaded, probe 2-syllable homophone spans along the sentence and
-        // rescore P(alt + right_ctx | left_ctx) to catch semantic errors (e.g. 卖点/买点, 回忆/会议).
-        if self.config.context_rerank && self.config.neural_model && is_exact_py && !produced_mixed
+        // Adaptive guard: on low-spec CPUs whose EMA neural time exceeds 120% of budget, skip
+        // multi-window refinement while keeping primary homophone scoring & native Rime intact.
+        let low_spec_throttle =
+            self.ema_neural_us > (self.config.inference_budget_us as f32 * 1.20);
+        if self.config.context_rerank
+            && self.config.neural_model
+            && is_exact_py
+            && !produced_mixed
+            && !low_spec_throttle
+            && (12..=72).contains(&compact.len())
         {
             if let (Some(bundle), Some(base_sent)) = (&self.model, native_candidates.first()) {
+                let t_ref = Instant::now();
                 if let Some(refined) = refine_long_sentence(
                     &compact,
                     base_sent,
                     bundle,
-                    Duration::from_micros(self.config.inference_budget_us.clamp(2_000, 8_000)),
+                    Duration::from_micros(self.config.inference_budget_us.clamp(2_000, 6_000)),
                     &mut lookup_rime_alt,
                 ) {
                     pool.push(RankableCandidate {
@@ -489,6 +589,12 @@ impl IntelligencePipeline {
                         length_feature: 1.0,
                     });
                 }
+                let us = t_ref.elapsed().as_micros() as f32;
+                self.ema_neural_us = if self.ema_neural_us == 0.0 {
+                    us
+                } else {
+                    self.ema_neural_us * 0.85 + us * 0.15
+                };
             }
         }
 
@@ -534,20 +640,33 @@ impl IntelligencePipeline {
                 // Focus neural Context LM strictly on full-span homophone contenders
                 // (matching the character length of the top candidate) so partial single-char
                 // prefixes never jump ahead of full-span words, keeping Top-5 recall & speed high!
+                // On slow CPUs where EMA neural latency exceeds budget, adaptively trim candidate
+                // count and enter brief cooldown instead of stalling user keystrokes.
+                let severe_throttle = if self.low_cpu_cooldown > 0 {
+                    self.low_cpu_cooldown -= 1;
+                    true
+                } else {
+                    false
+                };
+                let max_targets = if low_spec_throttle { 3 } else { 6 };
                 let target_chars = pool.first().map_or(0, |c| c.text.chars().count());
-                let target_indices: Vec<usize> = pool
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, c)| {
-                        c.text.chars().count() == target_chars
-                            && matches!(
-                                c.origin,
-                                CandidateOrigin::NativeRime(_) | CandidateOrigin::DomainOrJianpin
-                            )
-                    })
-                    .take(6)
-                    .map(|(i, _)| i)
-                    .collect();
+                let target_indices: Vec<usize> = if severe_throttle {
+                    Vec::new()
+                } else {
+                    pool.iter()
+                        .enumerate()
+                        .filter(|(_, c)| {
+                            c.text.chars().count() == target_chars
+                                && matches!(
+                                    c.origin,
+                                    CandidateOrigin::NativeRime(_)
+                                        | CandidateOrigin::DomainOrJianpin
+                                )
+                        })
+                        .take(max_targets)
+                        .map(|(i, _)| i)
+                        .collect()
+                };
 
                 if target_indices.len() >= 2 {
                     let ctx_str = active_ctx.as_deref().unwrap_or("");
@@ -555,6 +674,7 @@ impl IntelligencePipeline {
                         .iter()
                         .map(|&i| pool[i].text.as_str())
                         .collect();
+                    let t_lm = Instant::now();
                     let lm_scores = if let Some(lm) = &bundle.context_lm {
                         let cache_hit = self
                             .prefix_cache
@@ -567,6 +687,15 @@ impl IntelligencePipeline {
                     } else {
                         Vec::new()
                     };
+                    let us = t_lm.elapsed().as_micros() as f32;
+                    self.ema_neural_us = if self.ema_neural_us == 0.0 {
+                        us
+                    } else {
+                        self.ema_neural_us * 0.85 + us * 0.15
+                    };
+                    if us > (self.config.inference_budget_us as f32 * 1.8) {
+                        self.low_cpu_cooldown = 4;
+                    }
 
                     // Zero-mean normalize ONLY across the compared full-span homophone group
                     // so the best contextual homophone gets a positive lift and weaker ones
@@ -597,7 +726,7 @@ impl IntelligencePipeline {
 
         let ranked = rerank_candidates(pool, neural_reranker, has_context);
         let trad = self.config.traditional_chinese;
-        ranked
+        let final_out: Vec<FinalCandidate> = ranked
             .into_iter()
             .map(|(cand, score)| {
                 let text = if trad
@@ -620,7 +749,14 @@ impl IntelligencePipeline {
                     score,
                 }
             })
-            .collect()
+            .collect();
+        if let Some(key) = cache_key {
+            if self.rank_cache.len() >= RANK_CACHE_CAP {
+                self.rank_cache.pop_front();
+            }
+            self.rank_cache.push_back((key, final_out.clone()));
+        }
+        final_out
     }
 
     /// Returns context-aware next-word predictions sharing the loaded Context LM.
@@ -677,22 +813,25 @@ where
     let lm = bundle.context_lm.as_ref()?;
     let syls = segment_pinyin(compact_pinyin)?;
     let mut chars: Vec<char> = base_sentence.chars().collect();
-    if syls.len() < 6 || chars.len() != syls.len() {
+    if !(6..=20).contains(&syls.len()) || chars.len() != syls.len() {
         return None;
     }
     let start = std::time::Instant::now();
     let n = syls.len();
     let mut changed = false;
 
-    // Inspect trailing 2-syllable phrase plus up to 2 interior 2-syllable windows
-    // (capped tightly to keep hot-state P95 latency well under 20 ms)
-    let mut positions: Vec<usize> = Vec::new();
+    // Inspect trailing 2-syllable phrase plus 1 interior 2-syllable window (single forward pass for GRU!)
+    let mut positions: Vec<usize> = Vec::with_capacity(2);
     positions.push(n - 2);
-    let mut p = n.saturating_sub(4);
-    while p >= 2 && positions.len() < 3 {
-        positions.push(p);
-        p = p.saturating_sub(2);
+    if n >= 6 {
+        positions.push((n / 2).saturating_sub(1).max(2).min(n - 4));
     }
+
+    let max_pos = positions.iter().copied().max().unwrap_or(0);
+    let gru_states = match lm {
+        ContextLm::Gru(gru) => Some(gru.encode_incremental_states(&chars, max_pos)),
+        ContextLm::Transformer(_) => None,
+    };
 
     for pos in positions {
         if start.elapsed() > budget {
@@ -716,7 +855,6 @@ where
         if alts.is_empty() {
             continue;
         }
-        let left_ctx: String = chars[..pos].iter().collect();
         let right_end = (pos + 4).min(n);
         let right_ctx: String = chars[pos + 2..right_end].iter().collect();
 
@@ -726,8 +864,17 @@ where
             probes.push(format!("{alt}{right_ctx}"));
         }
         let probe_refs: Vec<&str> = probes.iter().map(String::as_str).collect();
-        let prefix = lm.encode_prefix(&left_ctx);
-        let scores = lm.score_candidates(&prefix, &probe_refs, budget);
+        let scores = match (lm, &gru_states) {
+            (ContextLm::Gru(gru), Some(snaps)) if pos < snaps.len() => {
+                let prefix = gru.prefix_from_states(snaps[pos].clone());
+                gru.score_candidates(&prefix, &probe_refs, budget)
+            }
+            _ => {
+                let left_ctx: String = chars[..pos].iter().collect();
+                let prefix = lm.encode_prefix(&left_ctx);
+                lm.score_candidates(&prefix, &probe_refs, budget)
+            }
+        };
         let base_sc = scores[0];
         let mut best_idx = 0usize;
         let mut best_sc = base_sc;
