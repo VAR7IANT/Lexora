@@ -35,6 +35,19 @@ int wmain(int argc, wchar_t** argv) {
     check(is_learnable_cjk(L"欢迎参与软件测试"), "long phrase rejected");
     check(is_learnable_cjk(std::wstring(kMaxCjkChars, L'词')), "maximum phrase rejected");
     check(!is_learnable_cjk(std::wstring(kMaxCjkChars + 1, L'词')), "over-limit phrase accepted");
+    std::wstring raw = L"ni";
+    append_learning_code_key(raw, '\'');
+    check(raw == L"ni'", "accepted pinyin separator lost from editable code");
+    backspace_learning_code(raw);
+    check(raw == L"ni" && compact_code(raw) == L"ni", "separator backspace removed a preceding letter");
+    raw = std::wstring(kMaxCompositionAscii, L'a');
+    append_learning_code_key(raw, 'b');
+    check(raw.size() == kMaxCompositionAscii && raw.back() == L'a', "ignored capped input mutated code");
+    backspace_learning_code(raw);
+    append_learning_code_key(raw, '\'');
+    check(raw.size() == kMaxCompositionAscii && raw.back() == L'\'' &&
+          compact_code(raw).size() == kMaxCompositionAscii - 1 &&
+          compact_code(raw).size() > kMaxFieldBytes, "long code truncated into a different persisted key");
     std::vector<Entry> entries{{L"nihao", L"你好", 1, 1, 1}, {L"shijie", L"世界", 1, 1, 1}};
     auto plain = detail::serialize_entries(entries);
     plain.pop_back();

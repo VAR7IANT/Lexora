@@ -724,7 +724,7 @@ private:
         const std::wstring norm_word = lexora_learning::normalize_word(word);
         const std::wstring norm_code =
             lexora_learning::is_learnable_english(norm_word) ? norm_word : lexora_learning::compact_code(code);
-        if (norm_code.empty()) {
+        if (norm_code.empty() || norm_code.size() > lexora_learning::kMaxFieldBytes) {
             learn_state_ = LearnState::Unsupported;
             return;
         }
@@ -892,11 +892,9 @@ private:
             return S_OK;
         }
         if (key.kind == LEXORA_LETTER) {
-            if (key.value >= 'a' && key.value <= 'z' && raw_code_.size() < lexora_learning::kMaxFieldBytes) {
-                raw_code_.push_back(static_cast<wchar_t>(key.value));
-            }
+            lexora_learning::append_learning_code_key(raw_code_, key.value);
         } else if (key.kind == LEXORA_BACKSPACE) {
-            if (!raw_code_.empty()) raw_code_.pop_back();
+            lexora_learning::backspace_learning_code(raw_code_);
             segment_selected_ = false;
             segment_correction_ = false;
         }
@@ -1082,8 +1080,15 @@ private:
 
     void show_candidates(ITfContext* context, TfEditCookie ec, const lexora_state& state,
                          const std::wstring& preedit) {
-        if (!state.candidate_count || !composition_) {
+        if (!composition_) {
             hide();
+            return;
+        }
+        if (!state.candidate_count) {
+            // A valid composition may temporarily have no candidate. Hiding
+            // its popup must not discard the earlier raw code or segments.
+            shown_page_ = state.page;
+            popup_.hide();
             return;
         }
         RECT caret{};

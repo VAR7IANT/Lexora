@@ -19,6 +19,8 @@ const NO_TEXT: i32 = -5;
 const LIMIT: i32 = -6;
 const INTERNAL: i32 = -127;
 const MAX_SESSIONS: usize = 256;
+// Keep the public C header and the Rust Rime edit limit synchronized.
+const _: () = assert!(lexora_rime::MAX_INPUT_BYTES == 128);
 
 type Sessions = HashMap<u64, Arc<Mutex<Session>>>;
 static SESSIONS: LazyLock<Mutex<Sessions>> = LazyLock::new(|| Mutex::new(HashMap::new()));

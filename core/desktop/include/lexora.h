@@ -26,6 +26,8 @@ enum {
     LEXORA_TOGGLE = 9
 };
 enum { LEXORA_PREEDIT = 1, LEXORA_CANDIDATE = 2, LEXORA_COMMIT = 3, LEXORA_PREDICTION = 4 };
+/* Native input edit ceiling; persistent learning has its separate 64-byte cap. */
+#define LEXORA_MAX_RAW_CODE_BYTES 128u
 enum {
     LEXORA_HANDLED = 1, LEXORA_COMPOSING = 2, LEXORA_HAS_COMMIT = 4,
     LEXORA_CHINESE = 8, LEXORA_IN_PRIVATE = 16, LEXORA_LEARNING_ENABLED = 32
