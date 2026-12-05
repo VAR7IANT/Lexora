@@ -1,0 +1,137 @@
+{
+  "run_id": "phase_e_gru_full_20261205_045710",
+  "args": {
+    "arch": "gru",
+    "vocab_size": 5500,
+    "hidden_dim": 384,
+    "num_layers": 2,
+    "num_heads": 4,
+    "seq_len": 64,
+    "batch_size": 512,
+    "max_steps": 10000,
+    "eval_every": 1000,
+    "patience": 4,
+    "lr": 0.0025,
+    "wiki_max_docs": 250000,
+    "seed": 42,
+    "work_dir": "/content/lexora_work",
+    "out_dir": "/content/lexora_out",
+    "holdout": "/content/holdout.txt",
+    "git_sha": "9e9fdf2",
+    "run_id": "phase_e_gru_full_20261205_045710"
+  },
+  "gpu_name": "Tesla T4",
+  "param_count": 3892348,
+  "data_stats": {
+    "wiki_docs_loaded": 250000,
+    "train_paragraphs": 1383033,
+    "val_paragraphs": 46006,
+    "test_paragraphs": 44390,
+    "train_tokens": 142407758,
+    "val_tokens": 1500123,
+    "test_tokens": 1500005,
+    "vocab_size": 5500,
+    "leaked_dropped": 4,
+    "unigram_count": 25000,
+    "bigram_count": 28706,
+    "prep_seconds": 175.57
+  },
+  "best_step": 10000,
+  "best_val_ppl": 38.2148,
+  "test_ppl_fp32": 38.7195,
+  "test_ppl_int8": 38.7925,
+  "quantization_stats": {
+    "mean_rel_l2_error": 0.00866867071017623
+  },
+  "tokens_processed": 327680000,
+  "train_seconds": 2547.43,
+  "avg_tokens_per_sec": 128631.4,
+  "vram_peak_mb": 2568.4,
+  "export": {
+    "path": "/content/lexora_out/phase_e_gru_full_20261205_045710.lxmd",
+    "file_bytes": 4919541,
+    "sha256": "673e7a5422056d9d49b7fddf69024b3ea5b13152ef4ae650070c90c09c6375e3"
+  },
+  "history": [
+    {
+      "step": 1000,
+      "train_loss": 4.1201,
+      "val_ppl": 60.397,
+      "tokens_per_sec": 137243.0,
+      "elapsed_sec": 238.8,
+      "vram_peak_mb": 2568.4
+    },
+    {
+      "step": 2000,
+      "train_loss": 3.9226,
+      "val_ppl": 49.469,
+      "tokens_per_sec": 132467.9,
+      "elapsed_sec": 494.7,
+      "vram_peak_mb": 2568.4
+    },
+    {
+      "step": 3000,
+      "train_loss": 3.7923,
+      "val_ppl": 45.624,
+      "tokens_per_sec": 130980.9,
+      "elapsed_sec": 750.5,
+      "vram_peak_mb": 2568.4
+    },
+    {
+      "step": 4000,
+      "train_loss": 3.7847,
+      "val_ppl": 43.33,
+      "tokens_per_sec": 130299.0,
+      "elapsed_sec": 1005.9,
+      "vram_peak_mb": 2568.4
+    },
+    {
+      "step": 5000,
+      "train_loss": 3.7401,
+      "val_ppl": 41.757,
+      "tokens_per_sec": 129865.9,
+      "elapsed_sec": 1261.6,
+      "vram_peak_mb": 2568.4
+    },
+    {
+      "step": 6000,
+      "train_loss": 3.7032,
+      "val_ppl": 40.571,
+      "tokens_per_sec": 129580.7,
+      "elapsed_sec": 1517.3,
+      "vram_peak_mb": 2568.4
+    },
+    {
+      "step": 7000,
+      "train_loss": 3.6845,
+      "val_ppl": 39.654,
+      "tokens_per_sec": 129390.5,
+      "elapsed_sec": 1772.7,
+      "vram_peak_mb": 2568.4
+    },
+    {
+      "step": 8000,
+      "train_loss": 3.6318,
+      "val_ppl": 38.888,
+      "tokens_per_sec": 129211.8,
+      "elapsed_sec": 2028.8,
+      "vram_peak_mb": 2568.4
+    },
+    {
+      "step": 9000,
+      "train_loss": 3.6714,
+      "val_ppl": 38.43,
+      "tokens_per_sec": 129115.4,
+      "elapsed_sec": 2284.1,
+      "vram_peak_mb": 2568.4
+    },
+    {
+      "step": 10000,
+      "train_loss": 3.6414,
+      "val_ppl": 38.215,
+      "tokens_per_sec": 129039.3,
+      "elapsed_sec": 2539.4,
+      "vram_peak_mb": 2568.4
+    }
+  ]
+}

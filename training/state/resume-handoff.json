@@ -1,32 +1,33 @@
 {
-  "saved_at_local": "2026-12-05T03:05:30+08:00",
+  "saved_at_local": "2026-12-05T14:13:30+08:00",
+  "status": "completed_ready_for_pr_review",
   "branch": "feature/intelligence-enhancement",
   "base_main_sha": "90b861d",
   "colab_state": {
     "active_sessions": 0,
     "usage_rate_per_hr": 0.0,
-    "remaining_cu": 199.54,
-    "spent_so_far_cu": 0.45,
-    "remaining_allowed_budget_cu": 174.54,
+    "initial_cu": 199.99,
+    "remaining_cu": 198.19,
+    "total_spent_cu": 1.80,
+    "max_budget_cu": 179.99,
     "hard_floor_cu": 25.0
   },
   "completed_phases": [
     "Phase A: Full codebase audit (docs/algorithm-audit.md), native Windows librime 1.13.1 SDK setup & baseline reproduction, Colab CLI 0.8.0 auth & quota verified",
-    "Phase B: Expanded independent benchmark suites (alpha 54 + comprehensive 315 + homophone_context 57 + next_word 20 + protected 35 = 481 cases) & compliant data pipeline (training/scripts/prepare_data.py, pinned MIT/CC-BY-SA-4.0 sources, zero-leakage filter, PII scrub)",
-    "Phase C: Pure-Rust #![forbid(unsafe_code)] core/intelligence crate (0 new external crates, 18 unit tests, 2 native C ABI tests, fmt/clippy zero warnings) integrated into core/desktop; comprehensive Top-1 jumped 67.6% -> 94.0%, mixed EN-ZH 0% -> 100%, P95 latency 5.10 ms",
-    "Phase D: Colab GPU pilot completed end-to-end on T4 (2.07M-param GRU, 2.94 MB INT8 LXMD v1, 0.04 CU, zero INT8 PPL loss, Rust CPU inference P50=3.21 ms / P95=5.62 ms, homophone_context Top-1 36.8% -> 43.9% even on 44s pilot)"
+    "Phase B: Expanded independent benchmark suites (481 cases) & compliant data pipeline (MIT/CC-BY-SA-4.0, PII scrub, zero-leakage guard)",
+    "Phase C: Pure-Rust #![forbid(unsafe_code)] core/intelligence crate (0 new external crates) integrated into core/desktop (C ABI v1 100% backward compatible)",
+    "Phase D: Colab GPU pilot on Tesla T4 (2.07M GRU, 2.94 MB INT8, 0.04 CU)",
+    "Phase E: Full 3.89M INT8 GRU (Tesla T4, 10k steps, 327.68M tokens, 4.69 MB, 0.96 CU) + Full 4.05M INT8 Causal Transformer (NVIDIA L4, 6k steps, 147.46M tokens, 4.90 MB, 0.39 CU) + pure-Rust Transformer KV-Cache",
+    "Phase F: 5-way apples-to-apples Windows x64 Release ablation study & peak RSS measurement -> selected lexora-context-lm-gru-v1 (4.69 MB)",
+    "Phase G: Tracked model manifests (models/manifests/), docs/benchmark.md, docs/development-status.md, docs/security-privacy-audit.md updated",
+    "Phase H & I: Full fmt/clippy/tests/secret-scan verified, branch pushed & PR opened for review"
   ],
-  "local_artifacts_ready": {
-    "pilot_model": "models/weights/phase_d_pilot_l4_20261204_182749.lxmd",
-    "pilot_sha256": "5acc36633ed635b6dcb0caa82b1281eb3de39726f0469ce7b51179b0b0662b8a",
-    "pilot_report": "training/reports/phase_d_pilot_l4_20261204_182749_report.json",
-    "traditional_baselines": "training/reports/traditional_baselines.json",
-    "reranker_mlp_report": "training/reports/reranker_mlp_report.json",
-    "windows_worksheet": "training/reports/windows-comparison-worksheet.md"
+  "selected_model": {
+    "model_id": "lexora-context-lm-gru-v1",
+    "manifest": "models/manifests/lexora-context-lm-v1.json",
+    "local_weight_path": "models/weights/phase_e_gru_full_20261205_045710.lxmd",
+    "file_bytes": 4919541,
+    "sha256": "673e7a5422056d9d49b7fddf69024b3ea5b13152ef4ae650070c90c09c6375e3"
   },
-  "resume_next_commands": [
-    "python training/scripts/run_colab_job.py --config training/configs/context_lm_gru.json --max-cu 25.0",
-    "python training/scripts/run_colab_job.py --config training/configs/context_lm_transformer.json --max-cu 25.0",
-    "Evaluate both models in Rust quality_bench across alpha.tsv, comprehensive.tsv, homophone_context.tsv, suite_eval -> pick winner -> write models/manifests/*.json -> update docs/benchmark.md & docs/development-status.md -> full CI verify & open PR"
-  ]
+  "ablation_report": "training/reports/ablation-and-model-selection.md"
 }

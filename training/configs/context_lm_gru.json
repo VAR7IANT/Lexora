@@ -4,7 +4,7 @@
   "gpu_fallback": ["A100", "L4", "T4"],
   "stage_max_cu": 25.0,
   "estimated_cost_cu": 2.0,
-  "max_duration_sec": 2400,
+  "max_duration_sec": 3600,
   "arch": "gru",
   "vocab_size": 5500,
   "hidden_dim": 384,

@@ -25,7 +25,10 @@ pub use config::{FuzzyPinyinConfig, IntelligenceConfig};
 pub use detector::{detect_protected_entity, EntityKind};
 pub use lexicon::{Domain, DomainLexicon};
 pub use mixed::{canonical_english, join_mixed_tokens, segment_mixed, MixedPlan, MixedSegment};
-pub use model::{ContextLm, LoadedModelBundle, ModelError, ModelManifest, PrefixCache};
+pub use model::{
+    ContextLm, LmPrefixCache, LoadedModelBundle, ModelError, ModelManifest, PrefixCache,
+    TransformerPrefixCache,
+};
 pub use personal::PersonalLearner;
 pub use pinyin::{
     correct_pinyin, is_full_pinyin, is_jianpin_like, is_natural_full_pinyin, segment_pinyin,
@@ -52,7 +55,7 @@ pub struct IntelligencePipeline {
     pub lexicon: DomainLexicon,
     pub personal: PersonalLearner,
     pub model: Option<LoadedModelBundle>,
-    prefix_cache: Option<PrefixCache>,
+    prefix_cache: Option<LmPrefixCache>,
     short_context: String,
 }
 
@@ -454,7 +457,7 @@ impl IntelligencePipeline {
                     &compact,
                     base_sent,
                     bundle,
-                    Duration::from_micros(self.config.inference_budget_us.max(2_000)),
+                    Duration::from_micros(self.config.inference_budget_us.clamp(2_000, 8_000)),
                     &mut lookup_rime_alt,
                 ) {
                     pool.push(RankableCandidate {
@@ -540,25 +543,17 @@ impl IntelligencePipeline {
                         .iter()
                         .map(|&i| pool[i].text.as_str())
                         .collect();
-                    let lm_scores = match &bundle.context_lm {
-                        Some(ContextLm::Gru(gru)) => {
-                            let cache_hit = self
-                                .prefix_cache
-                                .as_ref()
-                                .is_some_and(|c| c.context_key == ctx_str);
-                            if !cache_hit {
-                                self.prefix_cache = Some(gru.encode_prefix(ctx_str));
-                            }
-                            gru.score_candidates(
-                                self.prefix_cache.as_ref().unwrap(),
-                                &cand_refs,
-                                budget,
-                            )
+                    let lm_scores = if let Some(lm) = &bundle.context_lm {
+                        let cache_hit = self
+                            .prefix_cache
+                            .as_ref()
+                            .is_some_and(|c| c.context_key() == ctx_str);
+                        if !cache_hit {
+                            self.prefix_cache = Some(lm.encode_prefix(ctx_str));
                         }
-                        Some(ContextLm::Transformer(tf)) => {
-                            tf.score_candidates(ctx_str, &cand_refs, budget)
-                        }
-                        None => Vec::new(),
+                        lm.score_candidates(self.prefix_cache.as_ref().unwrap(), &cand_refs, budget)
+                    } else {
+                        Vec::new()
                     };
 
                     // Zero-mean normalize ONLY across the compared full-span homophone group
@@ -635,13 +630,13 @@ impl IntelligencePipeline {
         } else {
             None
         };
-        if let Some(ContextLm::Gru(gru)) = lm {
+        if let Some(lm) = lm {
             let hit = self
                 .prefix_cache
                 .as_ref()
-                .is_some_and(|c| c.context_key == context);
+                .is_some_and(|c| c.context_key() == context);
             if !hit {
-                self.prefix_cache = Some(gru.encode_prefix(&context));
+                self.prefix_cache = Some(lm.encode_prefix(&context));
             }
         }
         predict_next_words(
@@ -667,23 +662,22 @@ fn refine_long_sentence<F>(
 where
     F: FnMut(&str, usize) -> Vec<String>,
 {
-    let ContextLm::Gru(gru) = bundle.context_lm.as_ref()? else {
-        return None;
-    };
+    let lm = bundle.context_lm.as_ref()?;
     let syls = segment_pinyin(compact_pinyin)?;
     let mut chars: Vec<char> = base_sentence.chars().collect();
-    if syls.len() < 5 || chars.len() != syls.len() {
+    if syls.len() < 6 || chars.len() != syls.len() {
         return None;
     }
     let start = std::time::Instant::now();
     let n = syls.len();
     let mut changed = false;
 
-    // Inspect trailing 2-syllable phrase plus up to 3 interior 2-syllable windows
+    // Inspect trailing 2-syllable phrase plus up to 2 interior 2-syllable windows
+    // (capped tightly to keep hot-state P95 latency well under 20 ms)
     let mut positions: Vec<usize> = Vec::new();
     positions.push(n - 2);
     let mut p = n.saturating_sub(4);
-    while p >= 2 && positions.len() < 5 {
+    while p >= 2 && positions.len() < 3 {
         positions.push(p);
         p = p.saturating_sub(2);
     }
@@ -694,10 +688,18 @@ where
         }
         let span_py = format!("{}{}", syls[pos], syls[pos + 1]);
         let orig_pair: String = chars[pos..pos + 2].iter().collect();
-        let alts: Vec<String> = lookup_rime_alt(&span_py, 4)
+        let alts: Vec<String> = lookup_rime_alt(&span_py, 3)
             .into_iter()
-            .filter(|w| w.chars().count() == 2 && w != &orig_pair)
-            .take(3)
+            .filter(|w| {
+                w.chars().count() == 2
+                    && w != &orig_pair
+                    && bundle
+                        .bigram
+                        .unigram_logp
+                        .get(w)
+                        .is_none_or(|&lp| lp > -12.0)
+            })
+            .take(2)
             .collect();
         if alts.is_empty() {
             continue;
@@ -712,8 +714,8 @@ where
             probes.push(format!("{alt}{right_ctx}"));
         }
         let probe_refs: Vec<&str> = probes.iter().map(String::as_str).collect();
-        let prefix = gru.encode_prefix(&left_ctx);
-        let scores = gru.score_candidates(&prefix, &probe_refs, budget);
+        let prefix = lm.encode_prefix(&left_ctx);
+        let scores = lm.score_candidates(&prefix, &probe_refs, budget);
         let base_sc = scores[0];
         let mut best_idx = 0usize;
         let mut best_sc = base_sc;

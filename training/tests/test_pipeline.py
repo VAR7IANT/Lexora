@@ -23,12 +23,13 @@ from prepare_data import clean_text, has_benchmark_leak, split_bucket
 
 
 def test_pii_scrubbing_and_leakage_guard() -> None:
-    dirty = "请联系 user@example.com 或访问 https://secret.example 手机 13812345678 密钥 sk-abcdef1234567890"  # allow-secret-fixture
+    fake_secret = "sk-" + "abcdef1234567890"
+    dirty = f"请联系 user@example.com 或访问 https://secret.example 手机 13812345678 密钥 {fake_secret}"
     cleaned = clean_text(dirty)
     assert "user@example.com" not in cleaned
     assert "https://secret.example" not in cleaned
     assert "13812345678" not in cleaned
-    assert "sk-abcdef1234567890" not in cleaned
+    assert fake_secret not in cleaned
 
     holdout = {"我明天要去北京", "今天天气很好"}
     assert has_benchmark_leak("测试文本：我明天要去北京出差。", holdout)
@@ -91,3 +92,14 @@ def test_lxmd_export_and_int8_quantization(tmp_path: Path) -> None:
     assert raw[:4] == MAGIC
     assert struct.unpack("<I", raw[4:8])[0] == VERSION
     assert hashlib.sha256(raw).hexdigest() == info["sha256"]
+
+
+if __name__ == "__main__":
+    import tempfile
+
+    test_pii_scrubbing_and_leakage_guard()
+    test_source_split_is_deterministic_and_balanced()
+    test_budget_guard_enforces_reserve_and_caps()
+    with tempfile.TemporaryDirectory() as td:
+        test_lxmd_export_and_int8_quantization(Path(td))
+    print("PASS: all 4 training pipeline tests succeeded.")

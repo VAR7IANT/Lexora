@@ -20,8 +20,7 @@ coverage/
 training/datasets/raw/
 training/datasets/processed/
 training/checkpoints/
-training/runs/*/artifacts/
-training/runs/*/logs/
+training/runs/
 models/weights/
 *.pt
 *.pth

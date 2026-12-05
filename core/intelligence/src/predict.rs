@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use lexora_engine::InputContext;
 
-use crate::model::{BigramTable, ContextLm, PrefixCache};
+use crate::model::{BigramTable, ContextLm, LmPrefixCache};
 use crate::personal::PersonalLearner;
 
 /// Built-in curated offline association fallback table (MIT OR Apache-2.0) used when
@@ -149,7 +149,7 @@ pub fn predict_next_words(
     context: &str,
     bigram: &BigramTable,
     context_lm: Option<&ContextLm>,
-    prefix_cache: Option<&PrefixCache>,
+    prefix_cache: Option<&LmPrefixCache>,
     personal: &PersonalLearner,
     now_sec: u64,
     limit: usize,
@@ -192,9 +192,9 @@ pub fn predict_next_words(
         }
     }
 
-    // 3. Shared Neural Context LM next-phrase beam search (when GRU is loaded)
-    if let (Some(ContextLm::Gru(gru)), Some(cache)) = (context_lm, prefix_cache) {
-        for (phrase, lp) in gru.predict_next_chars(cache, limit * 2) {
+    // 3. Shared Neural Context LM next-phrase beam search (supports both GRU and Transformer)
+    if let (Some(lm), Some(cache)) = (context_lm, prefix_cache) {
+        for (phrase, lp) in lm.predict_next_chars(cache, limit * 2) {
             if ENCYCLOPEDIC_STOP.contains(&phrase.as_str()) {
                 continue;
             }

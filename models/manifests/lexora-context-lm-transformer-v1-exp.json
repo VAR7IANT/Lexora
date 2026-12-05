@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "model_id": "lexora-context-lm-transformer-v1-exp",
+  "version": "1.0.0-exp",
+  "status": "experimental-ablation",
+  "format": "LXMD v1",
+  "architecture": {
+    "type": "transformer",
+    "vocab_size": 5500,
+    "hidden_dim": 256,
+    "num_layers": 4,
+    "num_heads": 4,
+    "max_seq": 64,
+    "ff_mult": 3,
+    "kv_cache": true,
+    "param_count": 4053628,
+    "unigram_entries": 25000,
+    "bigram_entries": 28706
+  },
+  "quantization": {
+    "weights": "per-row symmetric int8 (f32 scale per row)",
+    "activations": "dynamic per-vector int8 (i8 x i8 -> i32)",
+    "mean_rel_l2_error": 0.007565,
+    "test_ppl_fp32": 37.1236,
+    "test_ppl_int8": 37.1256,
+    "quantization_ppl_delta_pct": 0.005
+  },
+  "artifact": {
+    "filename": "phase_e_transformer_full_20261205_054850.lxmd",
+    "file_bytes": 5135612,
+    "sha256": "b898338bc84deb9af2e30f59b8182f213215305cbe0363ac762e19066a6a224f"
+  },
+  "training": {
+    "run_id": "phase_e_transformer_full_20261205_054850",
+    "git_sha": "9e9fdf2",
+    "seed": 42,
+    "gpu": "NVIDIA L4 (Google Colab Pro)",
+    "steps": 6000,
+    "batch_size": 384,
+    "seq_len": 64,
+    "tokens_processed": 147456000,
+    "train_seconds": 402.39,
+    "vram_peak_mb": 2689.0,
+    "compute_units_spent": 0.39
+  },
+  "metrics_windows_x64_release": {
+    "alpha_54": {
+      "top1": 0.907,
+      "top5": 0.963,
+      "mrr": 0.935,
+      "warm_p50_ms": 0.740,
+      "warm_p95_ms": 13.609,
+      "peak_ws_mb": 23.75
+    },
+    "comprehensive_315": {
+      "top1": 0.952,
+      "top5": 0.984,
+      "mrr": 0.967,
+      "warm_p50_ms": 0.937,
+      "warm_p95_ms": 12.740,
+      "model_load_ms": 12.14,
+      "peak_ws_mb": 25.79
+    },
+    "homophone_context_57": {
+      "top1": 0.561,
+      "top3": 0.930,
+      "mrr": 0.737,
+      "warm_p50_ms": 5.336,
+      "warm_p95_ms": 7.673,
+      "peak_ws_mb": 24.18
+    },
+    "next_word_20": {
+      "top1": 0.85,
+      "top5": 1.0
+    },
+    "protected_35": {
+      "pass_rate": 1.0
+    }
+  },
+  "selection_note": "Archived as experimental comparison. Lower Wikipedia long-sequence perplexity (37.13 vs 38.79) did not beat the 2-layer GRU on short-context Chinese IME homophone disambiguation (56.1% vs 61.4%) or long-sentence refinement (80%/88% vs 90%/92%).",
+  "license": "CC BY-SA 4.0 (derived from Wikipedia-CN corpus; code MIT OR Apache-2.0)"
+}

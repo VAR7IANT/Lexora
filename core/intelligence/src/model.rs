@@ -291,6 +291,65 @@ pub struct PrefixCache {
     pub base_lse: f32,
 }
 
+/// Cached Causal Transformer per-layer KV tensors + output log-softmax denominator for a context string.
+#[derive(Clone, Debug)]
+pub struct TransformerPrefixCache {
+    pub context_key: String,
+    pub seq_len: usize,
+    pub k_cache: Vec<Vec<Vec<f32>>>, // [num_layers][seq_len][d]
+    pub v_cache: Vec<Vec<Vec<f32>>>, // [num_layers][seq_len][d]
+    pub base_logits: Vec<f32>,
+    pub base_lse: f32,
+}
+
+/// Architecture-agnostic cached prefix state for `ContextLm`.
+#[derive(Clone, Debug)]
+pub enum LmPrefixCache {
+    Gru(PrefixCache),
+    Transformer(TransformerPrefixCache),
+}
+
+impl LmPrefixCache {
+    pub fn context_key(&self) -> &str {
+        match self {
+            Self::Gru(c) => &c.context_key,
+            Self::Transformer(c) => &c.context_key,
+        }
+    }
+}
+
+impl ContextLm {
+    pub fn encode_prefix(&self, context: &str) -> LmPrefixCache {
+        match self {
+            Self::Gru(g) => LmPrefixCache::Gru(g.encode_prefix(context)),
+            Self::Transformer(t) => LmPrefixCache::Transformer(t.encode_prefix(context)),
+        }
+    }
+
+    pub fn score_candidates(
+        &self,
+        prefix: &LmPrefixCache,
+        candidates: &[&str],
+        budget: Duration,
+    ) -> Vec<f32> {
+        match (self, prefix) {
+            (Self::Gru(g), LmPrefixCache::Gru(c)) => g.score_candidates(c, candidates, budget),
+            (Self::Transformer(t), LmPrefixCache::Transformer(c)) => {
+                t.score_candidates_cached(c, candidates, budget)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn predict_next_chars(&self, prefix: &LmPrefixCache, limit: usize) -> Vec<(String, f32)> {
+        match (self, prefix) {
+            (Self::Gru(g), LmPrefixCache::Gru(c)) => g.predict_next_chars(c, limit),
+            (Self::Transformer(t), LmPrefixCache::Transformer(c)) => t.predict_next_chars(c, limit),
+            _ => Vec::new(),
+        }
+    }
+}
+
 impl ContextGruModel {
     #[inline]
     fn token_id(&self, ch: char) -> usize {
@@ -475,98 +534,186 @@ impl ContextTransformerModel {
         self.char_to_id.get(&ch).copied().unwrap_or(1)
     }
 
-    fn forward_last_logits(&self, token_ids: &[usize]) -> (Vec<f32>, f32) {
-        let seq_len = token_ids.len().min(self.max_seq);
-        let ids = &token_ids[token_ids.len() - seq_len..];
-        let d = self.hidden_dim;
-        let head_dim = d / self.num_heads;
-        let scale = 1.0 / (head_dim as f32).sqrt();
-
-        // Embed + learned positional embedding
-        let mut x = vec![vec![0.0f32; d]; seq_len];
-        for (pos, &tid) in ids.iter().enumerate() {
-            self.embed
-                .row_into(tid.min(self.embed.rows - 1), &mut x[pos]);
-            let pbase = pos * d;
-            for (dst, &pe) in x[pos].iter_mut().zip(&self.pos_embed[pbase..pbase + d]) {
-                *dst += pe;
-            }
-        }
-
-        for layer in &self.layers {
-            // 1. Pre-RMSNorm + Causal Self-Attention
-            let mut q = vec![vec![0.0f32; d]; seq_len];
-            let mut k = vec![vec![0.0f32; d]; seq_len];
-            let mut v = vec![vec![0.0f32; d]; seq_len];
-            let mut qkv_buf = vec![0.0f32; 3 * d];
-            for pos in 0..seq_len {
-                let xn = rms_norm(&x[pos], &layer.norm1_w);
-                layer.qkv.matvec_add(&xn, None, &mut qkv_buf);
-                q[pos].copy_from_slice(&qkv_buf[0..d]);
-                k[pos].copy_from_slice(&qkv_buf[d..2 * d]);
-                v[pos].copy_from_slice(&qkv_buf[2 * d..3 * d]);
-            }
-
-            let mut attn_out = vec![vec![0.0f32; d]; seq_len];
-            for pos in 0..seq_len {
-                for h in 0..self.num_heads {
-                    let h0 = h * head_dim;
-                    let mut weights = vec![0.0f32; pos + 1];
-                    let mut max_s = f32::NEG_INFINITY;
-                    for t in 0..=pos {
-                        let mut dot = 0.0f32;
-                        for i in 0..head_dim {
-                            dot += q[pos][h0 + i] * k[t][h0 + i];
-                        }
-                        let s = dot * scale;
-                        weights[t] = s;
-                        if s > max_s {
-                            max_s = s;
-                        }
-                    }
-                    let mut sum = 0.0f32;
-                    for w in &mut weights {
-                        *w = (*w - max_s).exp();
-                        sum += *w;
-                    }
-                    let inv = 1.0 / sum.max(1e-9);
-                    for (t, &w) in weights.iter().enumerate() {
-                        let p = w * inv;
-                        for i in 0..head_dim {
-                            attn_out[pos][h0 + i] += p * v[t][h0 + i];
-                        }
-                    }
-                }
-                let mut proj = vec![0.0f32; d];
-                layer.o_proj.matvec_add(&attn_out[pos], None, &mut proj);
-                for i in 0..d {
-                    x[pos][i] += proj[i];
-                }
-            }
-
-            // 2. Pre-RMSNorm + GELU FFN
-            let ff = layer.ff_w1.rows;
-            let mut h1 = vec![0.0f32; ff];
-            let mut h2 = vec![0.0f32; d];
-            for row in x.iter_mut().take(seq_len) {
-                let xn = rms_norm(row, &layer.norm2_w);
-                layer.ff_w1.matvec_add(&xn, None, &mut h1);
-                for val in &mut h1 {
-                    *val = gelu(*val);
-                }
-                layer.ff_w2.matvec_add(&h1, None, &mut h2);
-                for (dst, &delta) in row.iter_mut().zip(&h2) {
-                    *dst += delta;
-                }
-            }
-        }
-
-        let last = rms_norm(&x[seq_len - 1], &self.norm_f_w);
+    fn compute_logits(&self, hidden: &[f32]) -> (Vec<f32>, f32) {
+        let last = rms_norm(hidden, &self.norm_f_w);
         let mut logits = vec![0.0f32; self.embed.rows];
         self.embed
             .matvec_add(&last, Some(&self.out_bias), &mut logits);
         let lse = logsumexp(&logits);
         (logits, lse)
+    }
+
+    /// Runs a single new token at position `pos` using and extending per-layer KV caches.
+    fn step_one(
+        &self,
+        tid: usize,
+        pos: usize,
+        k_cache: &mut [Vec<Vec<f32>>],
+        v_cache: &mut [Vec<Vec<f32>>],
+    ) -> Vec<f32> {
+        let d = self.hidden_dim;
+        let head_dim = d / self.num_heads;
+        let scale = 1.0 / (head_dim as f32).sqrt();
+        let clamped_pos = pos.min(self.max_seq - 1);
+
+        let mut x = vec![0.0f32; d];
+        self.embed.row_into(tid.min(self.embed.rows - 1), &mut x);
+        let pbase = clamped_pos * d;
+        for (dst, &pe) in x.iter_mut().zip(&self.pos_embed[pbase..pbase + d]) {
+            *dst += pe;
+        }
+
+        let mut qkv_buf = vec![0.0f32; 3 * d];
+        let mut attn_out = vec![0.0f32; d];
+        let mut proj = vec![0.0f32; d];
+        for (l, layer) in self.layers.iter().enumerate() {
+            let xn = rms_norm(&x, &layer.norm1_w);
+            layer.qkv.matvec_add(&xn, None, &mut qkv_buf);
+            let q = &qkv_buf[0..d];
+            k_cache[l].push(qkv_buf[d..2 * d].to_vec());
+            v_cache[l].push(qkv_buf[2 * d..3 * d].to_vec());
+
+            let t_len = k_cache[l].len();
+            attn_out.fill(0.0);
+            for h in 0..self.num_heads {
+                let h0 = h * head_dim;
+                let mut weights = vec![0.0f32; t_len];
+                let mut max_s = f32::NEG_INFINITY;
+                for (t, kt_row) in k_cache[l].iter().enumerate() {
+                    let kt = &kt_row[h0..h0 + head_dim];
+                    let mut dot = 0.0f32;
+                    for i in 0..head_dim {
+                        dot += q[h0 + i] * kt[i];
+                    }
+                    let s = dot * scale;
+                    weights[t] = s;
+                    if s > max_s {
+                        max_s = s;
+                    }
+                }
+                let mut sum = 0.0f32;
+                for w in &mut weights {
+                    *w = (*w - max_s).exp();
+                    sum += *w;
+                }
+                let inv = 1.0 / sum.max(1e-9);
+                for (t, &w) in weights.iter().enumerate() {
+                    let p = w * inv;
+                    let vt = &v_cache[l][t][h0..h0 + head_dim];
+                    for i in 0..head_dim {
+                        attn_out[h0 + i] += p * vt[i];
+                    }
+                }
+            }
+            layer.o_proj.matvec_add(&attn_out, None, &mut proj);
+            for i in 0..d {
+                x[i] += proj[i];
+            }
+
+            let xn2 = rms_norm(&x, &layer.norm2_w);
+            let ff = layer.ff_w1.rows;
+            let mut h1 = vec![0.0f32; ff];
+            let mut h2 = vec![0.0f32; d];
+            layer.ff_w1.matvec_add(&xn2, None, &mut h1);
+            for val in &mut h1 {
+                *val = gelu(*val);
+            }
+            layer.ff_w2.matvec_add(&h1, None, &mut h2);
+            for (dst, &delta) in x.iter_mut().zip(&h2) {
+                *dst += delta;
+            }
+        }
+        x
+    }
+
+    /// Encodes the context prefix once and caches per-layer KV tensors + base logits.
+    pub fn encode_prefix(&self, context: &str) -> TransformerPrefixCache {
+        let mut ctx_ids = vec![2usize]; // <bos>
+        let chars: Vec<char> = context.chars().collect();
+        let max_ctx = self.max_seq.saturating_sub(14).min(24);
+        let cut = chars.len().saturating_sub(max_ctx);
+        for &ch in &chars[cut..] {
+            ctx_ids.push(self.token_id(ch));
+        }
+        let mut k_cache: Vec<Vec<Vec<f32>>> = (0..self.layers.len())
+            .map(|_| Vec::with_capacity(ctx_ids.len() + 8))
+            .collect();
+        let mut v_cache: Vec<Vec<Vec<f32>>> = (0..self.layers.len())
+            .map(|_| Vec::with_capacity(ctx_ids.len() + 8))
+            .collect();
+
+        let mut last_h = vec![0.0f32; self.hidden_dim];
+        for (pos, &tid) in ctx_ids.iter().enumerate() {
+            last_h = self.step_one(tid, pos, &mut k_cache, &mut v_cache);
+        }
+        let (base_logits, base_lse) = self.compute_logits(&last_h);
+        TransformerPrefixCache {
+            context_key: context.to_owned(),
+            seq_len: ctx_ids.len(),
+            k_cache,
+            v_cache,
+            base_logits,
+            base_lse,
+        }
+    }
+
+    /// Scores candidates using cached prefix KV tensors + step-1 prefix sharing (O(1) per char).
+    pub fn score_candidates_cached(
+        &self,
+        prefix: &TransformerPrefixCache,
+        candidates: &[&str],
+        budget: Duration,
+    ) -> Vec<f32> {
+        let start = Instant::now();
+        let mut scores = vec![0.0f32; candidates.len()];
+        type Step1Tf = (Vec<Vec<Vec<f32>>>, Vec<Vec<Vec<f32>>>, Vec<f32>, f32);
+        let mut step1_cache: HashMap<usize, Step1Tf> = HashMap::new();
+
+        for (idx, &cand) in candidates.iter().enumerate() {
+            if idx > 0 && idx % 4 == 0 && start.elapsed() > budget {
+                break;
+            }
+            let cchars: Vec<char> = cand.chars().collect();
+            if cchars.is_empty() {
+                continue;
+            }
+            let id0 = self.token_id(cchars[0]);
+            let mut total_lp = prefix.base_logits[id0] - prefix.base_lse;
+            if cchars.len() == 1 {
+                scores[idx] = if total_lp.is_finite() { total_lp } else { 0.0 };
+                continue;
+            }
+
+            let (kc1, vc1, l1, lse1) = step1_cache.entry(id0).or_insert_with(|| {
+                let mut kc = prefix.k_cache.clone();
+                let mut vc = prefix.v_cache.clone();
+                let h1 = self.step_one(id0, prefix.seq_len, &mut kc, &mut vc);
+                let (l1, lse1) = self.compute_logits(&h1);
+                (kc, vc, l1, lse1)
+            });
+            let id1 = self.token_id(cchars[1]);
+            total_lp += l1[id1] - *lse1;
+
+            if cchars.len() > 2 {
+                let mut kc = kc1.clone();
+                let mut vc = vc1.clone();
+                let mut pos = prefix.seq_len + 1;
+                let mut h = self.step_one(id1, pos, &mut kc, &mut vc);
+                pos += 1;
+                for &ch in &cchars[2..cchars.len().min(12)] {
+                    let (lt, lset) = self.compute_logits(&h);
+                    let id = self.token_id(ch);
+                    total_lp += lt[id] - lset;
+                    if pos + 1 < self.max_seq {
+                        h = self.step_one(id, pos, &mut kc, &mut vc);
+                        pos += 1;
+                    }
+                }
+            }
+            let avg = total_lp / (cchars.len().min(12) as f32);
+            scores[idx] = if avg.is_finite() { avg } else { 0.0 };
+        }
+        scores
     }
 
     pub fn score_candidates(
@@ -575,38 +722,66 @@ impl ContextTransformerModel {
         candidates: &[&str],
         budget: Duration,
     ) -> Vec<f32> {
-        let start = Instant::now();
-        let mut ctx_ids = vec![2usize]; // <bos>
-        let chars: Vec<char> = context.chars().collect();
-        let cut = chars.len().saturating_sub(20);
-        for &ch in &chars[cut..] {
-            ctx_ids.push(self.token_id(ch));
-        }
-        let (base_logits, base_lse) = self.forward_last_logits(&ctx_ids);
-        let mut scores = vec![0.0f32; candidates.len()];
+        let prefix = self.encode_prefix(context);
+        self.score_candidates_cached(&prefix, candidates, budget)
+    }
 
-        for (idx, &cand) in candidates.iter().enumerate() {
-            if idx > 0 && idx % 3 == 0 && start.elapsed() > budget {
-                break;
-            }
-            let cchars: Vec<char> = cand.chars().collect();
-            if cchars.is_empty() {
-                continue;
-            }
-            let id0 = self.token_id(cchars[0]);
-            let mut total_lp = base_logits[id0] - base_lse;
-            let mut seq = ctx_ids.clone();
-            seq.push(id0);
-            for &ch in &cchars[1..cchars.len().min(6)] {
-                let (lt, lset) = self.forward_last_logits(&seq);
-                let id = self.token_id(ch);
-                total_lp += lt[id] - lset;
-                seq.push(id);
-            }
-            let avg = total_lp / (cchars.len().min(6) as f32);
-            scores[idx] = if avg.is_finite() { avg } else { 0.0 };
+    /// Generates top next 2-char phrase predictions via beam search from the cached KV prefix.
+    pub fn predict_next_chars(
+        &self,
+        prefix: &TransformerPrefixCache,
+        limit: usize,
+    ) -> Vec<(String, f32)> {
+        if limit == 0 {
+            return Vec::new();
         }
-        scores
+        let mut top1: Vec<(usize, f32)> = prefix
+            .base_logits
+            .iter()
+            .enumerate()
+            .skip(4)
+            .filter_map(|(id, &val)| {
+                let tok = self.vocab.get(id)?;
+                let ch = tok.chars().next()?;
+                if tok.chars().count() == 1 && ('\u{4e00}'..='\u{9fff}').contains(&ch) {
+                    Some((id, val - prefix.base_lse))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        top1.sort_by(|a, b| b.1.total_cmp(&a.1));
+        top1.truncate(10);
+
+        let mut phrases: Vec<(String, f32)> = Vec::new();
+        for &(id1, lp1) in &top1 {
+            let mut kc = prefix.k_cache.clone();
+            let mut vc = prefix.v_cache.clone();
+            let h1 = self.step_one(id1, prefix.seq_len, &mut kc, &mut vc);
+            let (l2, lse2) = self.compute_logits(&h1);
+            let mut best2: Vec<(usize, f32)> = l2
+                .iter()
+                .enumerate()
+                .skip(4)
+                .filter_map(|(id, &val)| {
+                    let tok = self.vocab.get(id)?;
+                    let ch = tok.chars().next()?;
+                    if tok.chars().count() == 1 && ('\u{4e00}'..='\u{9fff}').contains(&ch) {
+                        Some((id, val - lse2))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            best2.sort_by(|a, b| b.1.total_cmp(&a.1));
+            for &(id2, lp2) in best2.iter().take(2) {
+                let text = format!("{}{}", self.vocab[id1], self.vocab[id2]);
+                phrases.push((text, (lp1 + lp2) * 0.5));
+            }
+        }
+        phrases.sort_by(|a, b| b.1.total_cmp(&a.1));
+        phrases.truncate(limit);
+        phrases
     }
 }
 
@@ -1108,5 +1283,60 @@ mod tests {
         // Row 1: 0.75*1 - 0.5*2 + 0.125*(-4) - 0.2 = -0.95
         assert!((out[0] - (-2.4)).abs() < 0.05, "got {}", out[0]);
         assert!((out[1] - (-0.95)).abs() < 0.05, "got {}", out[1]);
+    }
+
+    #[test]
+    fn transformer_kv_cache_scores_and_predicts_deterministically() {
+        let vocab: Vec<String> = [
+            "<pad>", "<unk>", "<bos>", "<eos>", "服", "务", "器", "部", "署",
+        ]
+        .into_iter()
+        .map(ToOwned::to_owned)
+        .collect();
+        let mut char_to_id = HashMap::new();
+        for (i, tok) in vocab.iter().enumerate() {
+            if tok.chars().count() == 1 {
+                if let Some(ch) = tok.chars().next() {
+                    char_to_id.insert(ch, i);
+                }
+            }
+        }
+        let d = 8usize;
+        let v = vocab.len();
+        let mk = |r: usize, c: usize, seed: f32| -> MatrixI8 {
+            let vals: Vec<f32> = (0..r * c)
+                .map(|i| (((i as f32) * seed).sin()) * 0.2)
+                .collect();
+            MatrixI8::from_f32(r, c, &vals).unwrap()
+        };
+        let model = ContextTransformerModel {
+            vocab,
+            char_to_id,
+            hidden_dim: d,
+            num_heads: 2,
+            max_seq: 16,
+            embed: mk(v, d, 0.7),
+            pos_embed: vec![0.01; 16 * d],
+            layers: vec![TransformerLayer {
+                norm1_w: vec![1.0; d],
+                qkv: mk(3 * d, d, 0.3),
+                o_proj: mk(d, d, 0.5),
+                norm2_w: vec![1.0; d],
+                ff_w1: mk(2 * d, d, 0.9),
+                ff_w2: mk(d, 2 * d, 1.1),
+            }],
+            norm_f_w: vec![1.0; d],
+            out_bias: vec![0.0; v],
+        };
+        let lm = ContextLm::Transformer(model);
+        let cache = lm.encode_prefix("服务器");
+        assert_eq!(cache.context_key(), "服务器");
+        let s1 = lm.score_candidates(&cache, &["部署", "服务"], Duration::from_millis(50));
+        let s2 = lm.score_candidates(&cache, &["部署", "服务"], Duration::from_millis(50));
+        assert_eq!(s1.len(), 2);
+        assert!(s1.iter().all(|x| x.is_finite() && *x < 0.0));
+        assert_eq!(s1, s2);
+        let preds = lm.predict_next_chars(&cache, 4);
+        assert!(!preds.is_empty());
     }
 }

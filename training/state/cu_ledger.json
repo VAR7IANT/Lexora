@@ -60,15 +60,41 @@
       "run_id": "phase_e_gru_full_20261204_190429",
       "stage": "phase_e_gru_full",
       "gpu_type": "A100",
-      "status": "launching",
+      "status": "cancelled_user_pause_before_gpu_allocated",
       "start_time_utc": "2026-12-04T19:04:39Z",
-      "end_time_utc": null,
+      "end_time_utc": "2026-12-04T19:05:30Z",
       "start_balance_cu": 199.54,
-      "end_balance_cu": null,
-      "observed_cu_delta": null,
-      "session_cleaned": false,
+      "end_balance_cu": 199.54,
+      "observed_cu_delta": 0.0,
+      "session_cleaned": true,
+      "unattributed_drift_note": null
+    },
+    {
+      "run_id": "phase_e_gru_full_20261205_045710",
+      "stage": "phase_e_gru_full",
+      "gpu_type": "T4",
+      "status": "completed",
+      "start_time_utc": "2026-12-05T04:57:24Z",
+      "end_time_utc": "2026-12-05T05:47:41Z",
+      "start_balance_cu": 199.54,
+      "end_balance_cu": 198.58,
+      "observed_cu_delta": 0.96,
+      "session_cleaned": true,
+      "unattributed_drift_note": null
+    },
+    {
+      "run_id": "phase_e_transformer_full_20261205_054850",
+      "stage": "phase_e_transformer_full",
+      "gpu_type": "L4",
+      "status": "completed",
+      "start_time_utc": "2026-12-05T05:48:58Z",
+      "end_time_utc": "2026-12-05T06:01:56Z",
+      "start_balance_cu": 198.58,
+      "end_balance_cu": 198.19,
+      "observed_cu_delta": 0.39,
+      "session_cleaned": true,
       "unattributed_drift_note": null
     }
   ],
-  "updated_at_utc": "2026-12-04T19:04:39Z"
+  "updated_at_utc": "2026-12-05T06:01:56Z"
 }

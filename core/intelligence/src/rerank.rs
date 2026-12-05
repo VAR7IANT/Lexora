@@ -79,7 +79,7 @@ const DEFAULT_WEIGHTS: [f32; NUM_FEATURES] = [
     0.22, // 1: lexicon / domain prior
     1.15, // 2: pinyin / jianpin exact match
     0.65, // 3: syllable completeness
-    1.45, // 4: neural context LM log-prob (decisive for homophone disambiguation!)
+    2.85, // 4: neural context LM log-prob (decisive Bayes evidence for homophone disambiguation!)
     0.95, // 5: word bigram / collocation PMI
     0.45, // 6: context-triggered domain boost
     1.80, // 7: local personalized decayed score
