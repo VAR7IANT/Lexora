@@ -702,13 +702,14 @@ fn unfinished_last_syllable_keeps_rime_reading_first() {
         assert_eq!(lexora_set_scope(session, 1), 0);
         assert_eq!(lexora_option(session, 3, intelligence), 0);
 
-        // `woyes` is wo+ye plus an unfinished `s`. Completing the tail to one guessed
-        // syllable (`woyesi` -> 我也死) or a two-edit English word must not beat Rime's reading.
-        let state = type_code(session, "woyes");
+        // `tayes` is ta+ye plus an unfinished `s` (same shape as `woyes`). Completing the tail
+        // to one guessed syllable (`tayesi` -> 他也死) or a two-edit English word (`tabs`) must
+        // not beat Rime's reading.
+        let state = type_code(session, "tayes");
         let list = candidates(session, state.candidate_count);
-        assert_eq!(list[0], "我也是", "intelligence={intelligence}: {list:?}");
+        assert_eq!(list[0], "他也是", "intelligence={intelligence}: {list:?}");
         assert_eq!(key(session, 4, 0).flags & 4, 4);
-        assert_eq!(text(session, 3, 0), "我也是");
+        assert_eq!(text(session, 3, 0), "他也是");
         assert_eq!(lexora_finish_commit(session, 1), 0);
         assert_eq!(lexora_close(session), 0);
     }
