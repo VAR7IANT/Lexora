@@ -34,7 +34,7 @@ pub use model::{
 pub use personal::PersonalLearner;
 pub use pinyin::{
     correct_pinyin, is_full_pinyin, is_jianpin_like, is_natural_full_pinyin,
-    mixed_jianpin_segments, segment_pinyin, PinyinCorrection,
+    is_pinyin_with_partial_tail, mixed_jianpin_segments, segment_pinyin, PinyinCorrection,
 };
 pub use predict::predict_next_words;
 pub use rerank::{rerank_candidates, CandidateOrigin, RankableCandidate};
@@ -336,6 +336,9 @@ impl IntelligencePipeline {
 
         // 4. Native Rime candidates (preserve exact native_index!)
         let is_exact_py = is_natural_full_pinyin(&compact);
+        // Whole syllables plus an unfinished last one (`woyes` = wo+ye+s): Rime already reads the
+        // tail as every syllable it can start, so its candidates are full readings, not garble.
+        let is_prefix_py = !is_exact_py && is_pinyin_with_partial_tail(&compact);
         let is_jp = is_jianpin_like(&compact);
         let is_mixed_jp = !is_exact_py
             && !is_jp
@@ -344,6 +347,7 @@ impl IntelligencePipeline {
                     .first()
                     .is_some_and(|c| c.chars().count() == segs)
             });
+        let native_exact = is_exact_py || is_mixed_jp || is_prefix_py;
         for (rank, text) in native_candidates.iter().enumerate() {
             let base_prior = 9.0 - (rank as f32 * 0.15).min(4.0);
             let lexicon_prior = if let Some(bundle) = self
@@ -384,26 +388,14 @@ impl IntelligencePipeline {
                 origin: CandidateOrigin::NativeRime(rank),
                 rime_rank: Some(effective_rank),
                 lexicon_prior,
-                pinyin_match: if is_exact_py || is_mixed_jp {
-                    1.0
-                } else {
-                    0.45
-                },
-                completeness: if is_exact_py || is_mixed_jp {
-                    1.0
-                } else {
-                    0.55
-                },
+                pinyin_match: if native_exact { 1.0 } else { 0.45 },
+                completeness: if native_exact { 1.0 } else { 0.55 },
                 context_lm_score: 0.0,
                 bigram_score: 0.0,
                 domain_boost: 0.0,
                 personal_score: 0.0,
                 recency_score: 0.0,
-                correction_confidence: if is_exact_py || is_mixed_jp {
-                    1.0
-                } else {
-                    0.45
-                },
+                correction_confidence: if native_exact { 1.0 } else { 0.45 },
                 mixed_confidence: 0.0,
                 length_feature: (text.chars().count() as f32 / 8.0).min(1.0),
             });
@@ -487,18 +479,26 @@ impl IntelligencePipeline {
             };
             let corrections = correct_pinyin(&compact, &self.config.fuzzy_pinyin, max_corr);
             for corr in corrections {
+                // With an unfinished last syllable, completing (`woyes -> woyesi`) or cutting
+                // (`woyes -> woye`) the tail only guesses one reading Rime already offers, so it
+                // gets the same strict treatment as valid full pinyin. A same-length fix to clean
+                // full pinyin (`jintain -> jintian`) is still a real typo correction.
+                let strict = is_exact_py
+                    || (is_prefix_py
+                        && !(corr.corrected.len() == compact.len()
+                            && is_natural_full_pinyin(&corr.corrected)));
                 let lex_hits = self.lexicon.lookup(&corr.corrected, false, 3);
-                if is_exact_py && !corr.is_fuzzy && lex_hits.is_empty() {
+                if strict && !corr.is_fuzzy && lex_hits.is_empty() {
                     continue;
                 }
                 // For valid natural full pinyin without fuzzy mode, only accept missing-'h'
                 // / transposition edits of length >= 5 that map to a higher-syllable lexicon word
                 // (e.g. `surufa -> shurufa`, `zongguo -> zhongguo`), never shortening (`nihao -> niao`)!
-                if is_exact_py && !corr.is_fuzzy && corr.corrected.len() < compact.len() {
+                if strict && !corr.is_fuzzy && corr.corrected.len() < compact.len() {
                     continue;
                 }
                 let mut alt_texts: Vec<String> = lex_hits.iter().map(|m| m.text.clone()).collect();
-                if alt_texts.is_empty() || !is_exact_py || corr.is_fuzzy {
+                if alt_texts.is_empty() || !strict || corr.is_fuzzy {
                     for t in lookup_rime_alt(&corr.corrected, 3) {
                         if !alt_texts.contains(&t) {
                             alt_texts.push(t);
@@ -508,13 +508,13 @@ impl IntelligencePipeline {
                 for (alt_rank, text) in alt_texts.into_iter().enumerate() {
                     let is_lex = lex_hits.iter().any(|m| m.text == text);
                     let synth_rank = if alt_rank == 0
-                        && (!is_exact_py || corr.is_fuzzy || (is_lex && !exact_lex_match))
+                        && (!strict || corr.is_fuzzy || (is_lex && !exact_lex_match))
                     {
                         Some(0)
                     } else {
                         Some(alt_rank + 2)
                     };
-                    let boost_match = if !is_exact_py || corr.is_fuzzy {
+                    let boost_match = if !strict || corr.is_fuzzy {
                         1.25 - (alt_rank as f32 * 0.15)
                     } else if is_lex && !exact_lex_match {
                         1.05
@@ -536,7 +536,7 @@ impl IntelligencePipeline {
                         bigram_score: 0.0,
                         domain_boost: if corr.is_fuzzy && alt_rank == 0 {
                             1.1
-                        } else if !is_exact_py && alt_rank == 0 {
+                        } else if !strict && alt_rank == 0 {
                             1.0
                         } else {
                             0.25
@@ -972,6 +972,54 @@ mod tests {
             },
         );
         assert_eq!(out[0].text, "AI 网关");
+    }
+
+    #[test]
+    fn unfinished_last_syllable_keeps_rime_reading_over_tail_guesses() {
+        let mut pipe = IntelligencePipeline::default();
+        let ctx = InputContext::default();
+        let native = ["我也是", "我也", "我"].map(str::to_owned);
+        let out = pipe.rank("woyes", &ctx, &native, &[], 1000, |py, _| match py {
+            "woyesi" => vec!["我也死".to_owned()],
+            "woyesu" => vec!["我也速".to_owned()],
+            "woyesa" => vec!["我也撒".to_owned()],
+            "woyese" => vec!["我也色".to_owned()],
+            "woye" => vec!["我也".to_owned()],
+            _ => Vec::new(),
+        });
+        assert_eq!(
+            out[0].text,
+            "我也是",
+            "{:?}",
+            out.iter().map(|c| &c.text).collect::<Vec<_>>()
+        );
+        assert_eq!(out[0].native_index, Some(0));
+    }
+
+    #[test]
+    fn same_length_typo_with_partial_looking_tail_is_still_corrected() {
+        let mut pipe = IntelligencePipeline::default();
+        let ctx = InputContext::default();
+        let out = pipe.rank(
+            "jintain",
+            &ctx,
+            &["金台".to_owned()],
+            &[],
+            1000,
+            |py, _| {
+                if py == "jintian" {
+                    vec!["今天".to_owned()]
+                } else {
+                    Vec::new()
+                }
+            },
+        );
+        assert_eq!(
+            out[0].text,
+            "今天",
+            "{:?}",
+            out.iter().map(|c| &c.text).collect::<Vec<_>>()
+        );
     }
 
     #[test]

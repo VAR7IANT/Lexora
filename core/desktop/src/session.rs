@@ -5,8 +5,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use lexora_dictionary::{Entry, EntryKind, EntrySource, Hlc};
 use lexora_engine::{Engine, EngineError, FieldKind, InputContext, Query};
 use lexora_intelligence::{
-    canonical_frequency_key, detect_protected_entity, expand_shuangpin, CandidateOrigin,
-    FuzzyPinyinConfig, IntelligenceConfig, IntelligencePipeline, ShuangpinScheme,
+    canonical_frequency_key, detect_protected_entity, expand_shuangpin,
+    is_pinyin_with_partial_tail, simplified_to_traditional, CandidateOrigin, FuzzyPinyinConfig,
+    IntelligenceConfig, IntelligencePipeline, ShuangpinScheme,
 };
 use lexora_rime::{RimeEngine, MAX_CANDIDATES, MAX_INPUT_BYTES};
 
@@ -15,6 +16,8 @@ use crate::english;
 const PAGE_SIZE: usize = 5;
 const MAX_MANUAL: usize = 256;
 const MAX_LEARNED: usize = 2048;
+/// Learned words for the exact code that the engine did not offer this time.
+const MAX_RECALLED: usize = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Scope {
@@ -354,7 +357,11 @@ impl Session {
     }
 
     fn personalize(&self) -> bool {
-        self.scope == Scope::Text && !self.private && !self.segment_selected
+        self.may_learn() && !self.segment_selected
+    }
+
+    fn may_learn(&self) -> bool {
+        self.scope == Scope::Text && !self.private
     }
 
     fn rime_compatible(&self) -> bool {
@@ -555,7 +562,10 @@ impl Session {
             );
         }
 
-        // Learned choices must survive the final English/Chinese merge as well.
+        // Learned choices must survive the final English/Chinese merge as well, including
+        // words built by picking a phrase piece by piece that the engine never offers whole.
+        let traditional = self.intelligence.config.traditional_chinese;
+        recall_learned_candidates(&mut final_list, frequencies.as_ref(), traditional);
         promote_learned_candidates(&mut final_list, frequencies.as_ref(), &manual_words);
         self.remaining = final_list.len();
         self.cached_ranked = final_list;
@@ -642,6 +652,7 @@ impl Session {
             }
         }
         candidates.extend(native_iter);
+        recall_learned_candidates(&mut candidates, frequencies, false);
         promote_learned_candidates(
             &mut candidates,
             frequencies,
@@ -683,6 +694,9 @@ impl Session {
                 .collect();
             return (Vec::new(), hints);
         }
+        // Whole syllables plus an unfinished one (`woyes`) are Chinese being typed: a two-edit
+        // English guess (`words`) must not jump ahead of the Chinese reading.
+        let partial_pinyin = is_pinyin_with_partial_tail(&self.raw);
         if self.raw.len() == 3 {
             let exact: Vec<_> = matches
                 .into_iter()
@@ -691,7 +705,11 @@ impl Session {
                 .collect();
             return (exact, Vec::new());
         }
-        let front = matches.into_iter().map(|(w, _)| w).collect();
+        let front = matches
+            .into_iter()
+            .filter(|(_, tier)| !partial_pinyin || *tier <= 2)
+            .map(|(w, _)| w)
+            .collect();
         (front, Vec::new())
     }
 
@@ -699,17 +717,23 @@ impl Session {
         let Some(chosen) = self.candidates.get(index) else {
             return Ok(());
         };
-        let was_non_top1 = self.page > 0 || index > 0;
-        let eligible = self.learning
-            && self.personalize()
-            && (learnable(&chosen.text) || learnable_english(&chosen.text));
+        let segmented = self.segment_selected;
+        let was_non_top1 = segmented || self.page > 0 || index > 0;
+        let allowed = self.learning && self.may_learn();
         let chosen_text = chosen.text.clone();
         let result = match chosen.native_index {
             Some(idx) => self.engine.select_candidate(idx)?,
             None => Some(chosen_text.clone()),
         };
         if let Some(text) = result {
-            let learn = (eligible && text == chosen_text)
+            // A phrase finished piece by piece (`我也` then `是`) is learned whole for the full
+            // code, as a direct pick is, so the next time it comes back in one step.
+            let learnable_pick = if segmented {
+                learnable(&text)
+            } else {
+                text == chosen_text && (learnable(&text) || learnable_english(&text))
+            };
+            let learn = (allowed && learnable_pick)
                 .then(|| (compact(&self.raw), text.clone(), was_non_top1));
             self.reset();
             let ctx = self.input_context();
@@ -812,6 +836,41 @@ impl Session {
             4 => self.next_predictions.get(index).map(String::as_str),
             _ => None,
         }
+    }
+}
+
+// Adds learned words for this exact code that are missing from the list, most used first, so a
+// phrase the engine never offers whole (one picked piece by piece) can still come back.
+fn recall_learned_candidates(
+    candidates: &mut Vec<Candidate>,
+    frequencies: Option<&HashMap<String, u32>>,
+    traditional: bool,
+) {
+    let Some(counts) = frequencies else {
+        return;
+    };
+    let mut learned: Vec<(&String, u32)> = counts
+        .iter()
+        .filter(|(text, &count)| count > 0 && learnable(text))
+        .map(|(text, &count)| (text, count))
+        .collect();
+    learned.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    for (canon, _) in learned.into_iter().take(MAX_RECALLED) {
+        if candidates
+            .iter()
+            .any(|c| canonical_frequency_key(&c.text) == *canon)
+        {
+            continue;
+        }
+        let text = if traditional {
+            simplified_to_traditional(canon)
+        } else {
+            canon.clone()
+        };
+        candidates.push(Candidate {
+            text,
+            native_index: None,
+        });
     }
 }
 

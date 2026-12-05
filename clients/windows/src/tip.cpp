@@ -792,8 +792,10 @@ private:
             const bool eng_pick = (key.kind == LEXORA_ENTER || key.kind == LEXORA_SPACE ||
                                    key.kind == LEXORA_CHOOSE) &&
                                   lexora_learning::is_learnable_english(text);
+            // A phrase finished piece by piece (e.g. 我也 then 是) is learned whole for the
+            // full code, so the next time it comes back in one step.
             const bool should_log = learning && !private_ && scope_ == LEXORA_TEXT_FIELD &&
-                                    !segment_selected_ && (cjk_pick || eng_pick);
+                                    (cjk_pick || (eng_pick && !segment_selected_));
             const std::wstring learned_code = should_log ? (eng_pick ? text : raw_code_) : std::wstring{};
             const auto hr = text.empty() ? E_FAIL : replace(context, ec, text);
             if (SUCCEEDED(hr)) {

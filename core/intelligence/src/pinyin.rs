@@ -88,6 +88,26 @@ pub fn is_full_pinyin(raw: &str) -> bool {
         .all(|seg| !seg.is_empty() && segment_segment(seg).is_some())
 }
 
+/// Checks whether `raw` is whole syllables followed by one unfinished syllable, such as
+/// `woyes` (wo+ye+s) or `nihaozh` (ni+hao+zh). Rime already expands that tail over every
+/// syllable it can start, so this is ordinary typing, not a typo to correct.
+pub fn is_pinyin_with_partial_tail(raw: &str) -> bool {
+    let n = raw.len();
+    if !(2..=64).contains(&n) || !raw.bytes().all(|b| b.is_ascii_lowercase()) || is_full_pinyin(raw)
+    {
+        return false;
+    }
+    (1..=(n - 1).min(5)).any(|k| {
+        let (head, tail) = raw.split_at(n - k);
+        !tail.starts_with(['a', 'e', 'i', 'o', 'u', 'v'])
+            && !is_syllable(tail)
+            && SYLLABLES
+                .iter()
+                .any(|s| s.len() > tail.len() && s.starts_with(tail))
+            && is_natural_full_pinyin(head)
+    })
+}
+
 /// Minimum-syllable greedy/DP segmentation of a contiguous lowercase pinyin string.
 pub fn segment_pinyin(raw: &str) -> Option<Vec<&str>> {
     if raw.is_empty() || raw.len() > 128 {
@@ -732,6 +752,18 @@ pub fn is_jianpin_like(input: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_unfinished_last_syllable() {
+        for raw in ["woyes", "woyesh", "nihaozh", "kend", "zhongguor"] {
+            assert!(is_pinyin_with_partial_tail(raw), "{raw}");
+        }
+        for raw in [
+            "woyeshi", "nihao", "jntq", "wsm", "pyhton", "nihoa", "s", "",
+        ] {
+            assert!(!is_pinyin_with_partial_tail(raw), "{raw}");
+        }
+    }
 
     #[test]
     fn segments_full_pinyin() {

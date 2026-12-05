@@ -16,3 +16,8 @@ columns: [text, code, weight]
 啃	ken	20
 定	ding	100
 肯定	ken ding	300
+我	wo	100
+也	ye	100
+是	shi	300
+死	si	80
+我也	wo ye	300
