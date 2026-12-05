@@ -19,6 +19,7 @@ const MAX_MANUAL: usize = 256;
 const MAX_LEARNED: usize = 4096;
 const MAX_ALIAS_SCAN: usize = 128;
 const MAX_HAN_CHARS: usize = 16;
+const MAX_LEARNED_CODE_BYTES: usize = 64;
 const DAY_MS: u64 = 86_400_000;
 const PREVIEW_MS: u64 = 30_000;
 /// Learned words for the exact code that the engine did not offer this time.
@@ -127,6 +128,34 @@ struct LearningMatch {
 
 type RecencyIndex = BTreeSet<(Reverse<u64>, String, String)>;
 
+#[derive(Clone, Copy)]
+struct Pronunciation {
+    ends: [u8; MAX_HAN_CHARS],
+    count: usize,
+}
+
+impl Pronunciation {
+    fn parse(code: &str) -> Option<Self> {
+        if code.len() > MAX_LEARNED_CODE_BYTES {
+            return None;
+        }
+        let syllables = segment_pinyin(code)?;
+        if syllables.len() > MAX_HAN_CHARS {
+            return None;
+        }
+        let mut ends = [0; MAX_HAN_CHARS];
+        let mut offset = 0;
+        for (syllable, end) in syllables.iter().zip(ends.iter_mut()) {
+            offset += syllable.len();
+            *end = offset as u8;
+        }
+        Some(Self {
+            ends,
+            count: syllables.len(),
+        })
+    }
+}
+
 pub(crate) struct Session {
     engine: RimeEngine,
     aux_engine: Option<RimeEngine>,
@@ -150,6 +179,7 @@ pub(crate) struct Session {
     frequencies: HashMap<String, HashMap<String, LearnedStats>>,
     english_frequencies: HashMap<String, LearnedStats>,
     recent_by_initial: [RecencyIndex; 26],
+    pronunciations: HashMap<String, Option<Pronunciation>>,
     learning_preview: Option<Preview>,
     learned_count: usize,
     last_learning_ms: u64,
@@ -180,6 +210,7 @@ impl Session {
             frequencies: HashMap::new(),
             english_frequencies: HashMap::new(),
             recent_by_initial: std::array::from_fn(|_| BTreeSet::new()),
+            pronunciations: HashMap::new(),
             learning_preview: None,
             learned_count: 0,
             last_learning_ms: 0,
@@ -311,6 +342,7 @@ impl Session {
     pub(crate) fn replace_learned_snapshot(&mut self) {
         self.frequencies.clear();
         self.english_frequencies.clear();
+        self.pronunciations.clear();
         for records in &mut self.recent_by_initial {
             records.clear();
         }
@@ -723,10 +755,10 @@ impl Session {
         }
         // The English lookup contributes candidates, not an alternative personal ranking.
         let learned: HashMap<String, u32> = if self.personal_ranking() {
+            let now = now_epoch_ms();
             self.english_frequencies
-                .keys()
-                .cloned()
-                .map(|word| (word, 1))
+                .iter()
+                .map(|(word, stats)| (word.clone(), 1 + (retention(*stats, now) * 1_000.0) as u32))
                 .collect()
         } else {
             HashMap::new()
@@ -900,6 +932,10 @@ impl Session {
                     key.clone(),
                     word.clone(),
                 ));
+                if !self.pronunciations.contains_key(&key) {
+                    self.pronunciations
+                        .insert(key.clone(), Pronunciation::parse(&key));
+                }
                 self.frequencies
                     .entry(key.clone())
                     .or_default()
@@ -929,6 +965,7 @@ impl Session {
                 words.remove(word);
                 if words.is_empty() {
                     self.frequencies.remove(code);
+                    self.pronunciations.remove(code);
                 }
             }
         }
@@ -1013,7 +1050,8 @@ impl Session {
             candidate.base = (base_for_position(position) - confidence_margin).min(ceiling);
             ceiling = candidate.base - 0.000_1;
         }
-        if !self.personal_ranking() {
+        if !self.personal_ranking() || (self.learned_count == 0 && self.learning_preview.is_none())
+        {
             return;
         }
         let raw = compact(&self.raw);
@@ -1044,7 +1082,8 @@ impl Session {
         // Cross-code recall is only grounded in a complete previously observed spelling.
         // Reverse transfer from an abbreviation requires the current engine to offer the
         // exact word, so an ambiguous short code cannot invent words for a new reading.
-        if self.shuangpin == ShuangpinScheme::FullPinyin {
+        if self.shuangpin == ShuangpinScheme::FullPinyin && code.len() <= MAX_LEARNED_CODE_BYTES {
+            let query_pronunciation = Pronunciation::parse(&code);
             for (_, key, text) in self.recent_by_initial[initial(&code)]
                 .iter()
                 .take(MAX_ALIAS_SCAN)
@@ -1053,7 +1092,15 @@ impl Session {
                     continue;
                 }
                 let count = text.chars().count();
-                let strength = alias_strength(key, &code, count, found.contains(text));
+                let recorded_pronunciation = self.pronunciations.get(key).copied().flatten();
+                let strength = alias_strength(
+                    key,
+                    recorded_pronunciation,
+                    &code,
+                    query_pronunciation,
+                    count,
+                    found.contains(text),
+                );
                 if strength > 0.0 {
                     if let Some(stats) = self.stats(key, text, false) {
                         keep_best(
@@ -1113,12 +1160,8 @@ impl Session {
         let preference = |word: &str, item: LearningMatch| {
             if preferred == Some(word) {
                 2.10
-            } else if item.strength == 1.0 && item.stats.corrections > 0 && item.stats.count >= 3 {
-                // Repeated confirmation becomes a sustained preference rather than
-                // an unbounded counter. Context can matter again after it ages.
-                1.45 * decay(item.stats.last_seen_ms, now, 14 * DAY_MS)
             } else {
-                0.0
+                repeated_preference(item, now)
             }
         };
         let mut missing: Vec<_> = history
@@ -1207,7 +1250,7 @@ fn learning_key(code: &str, text: &str) -> Option<(String, String, bool)> {
     }
     if !learnable(text)
         || code.is_empty()
-        || code.len() > MAX_INPUT_BYTES
+        || code.len() > MAX_LEARNED_CODE_BYTES
         || !code.bytes().all(|b| b.is_ascii_lowercase() || b == b'\'')
     {
         return None;
@@ -1251,6 +1294,16 @@ fn learning_components(record: LearningMatch, now: u64) -> (f32, f32, f32) {
     (frequency * s, recency * s, correction * s)
 }
 
+fn repeated_preference(item: LearningMatch, now: u64) -> f32 {
+    if item.strength == 1.0 && item.stats.corrections > 0 && item.stats.count >= 3 {
+        // Repeated confirmations create a sustained but finite preference. Context
+        // can matter again as that signal ages.
+        1.45 * decay(item.stats.last_seen_ms, now, 14 * DAY_MS)
+    } else {
+        0.0
+    }
+}
+
 fn learning_score(record: LearningMatch, now: u64) -> f32 {
     let (a, b, c) = learning_components(record, now);
     a + b + c
@@ -1258,7 +1311,25 @@ fn learning_score(record: LearningMatch, now: u64) -> f32 {
 
 fn keep_best(history: &mut HashMap<String, LearningMatch>, word: &str, m: LearningMatch, now: u64) {
     if let Some(old) = history.get_mut(word) {
-        if learning_score(m, now) > learning_score(*old, now) {
+        let strength = |item: LearningMatch| {
+            // Keep a recent exact correction attached to this code even if a
+            // different spelling happened to have more usage for the same word.
+            let specific = item.strength == 1.0
+                && item.stats.corrections > 0
+                && now.saturating_sub(item.stats.last_seen_ms) <= DAY_MS / 48;
+            (
+                specific,
+                learning_score(item, now) + repeated_preference(item, now),
+            )
+        };
+        let new = strength(m);
+        let current = strength(*old);
+        if new
+            .0
+            .cmp(&current.0)
+            .then_with(|| new.1.total_cmp(&current.1))
+            .is_gt()
+        {
             *old = m;
         }
     } else {
@@ -1266,39 +1337,54 @@ fn keep_best(history: &mut HashMap<String, LearningMatch>, word: &str, m: Learni
     }
 }
 
-fn alias_strength(recorded: &str, query: &str, chars: usize, listed: bool) -> f32 {
-    if prefix_sequence_matches(query, recorded, chars) {
-        // An input that is already a complete spelling for this many characters should
-        // not be reinterpreted as a different pronunciation for recall.
-        if segment_pinyin(query).is_some_and(|s| s.len() == chars) {
-            0.0
-        } else {
-            0.66
+fn alias_strength(
+    recorded: &str,
+    recorded_pronunciation: Option<Pronunciation>,
+    query: &str,
+    query_pronunciation: Option<Pronunciation>,
+    chars: usize,
+    listed: bool,
+) -> f32 {
+    let expected = |p: Pronunciation| p.count == chars;
+    if let Some(full) = recorded_pronunciation.filter(|&p| expected(p)) {
+        // An input that is already a complete spelling for this many characters
+        // should not be reinterpreted as a different pronunciation for recall.
+        if !query_pronunciation.is_some_and(expected)
+            && prefix_sequence_matches(query, recorded, full)
+        {
+            return 0.66;
         }
-    } else if listed && prefix_sequence_matches(recorded, query, chars) {
-        0.52
-    } else {
-        0.0
     }
+    if listed {
+        if let Some(full) = query_pronunciation.filter(|&p| expected(p)) {
+            if prefix_sequence_matches(recorded, query, full) {
+                return 0.52;
+            }
+        }
+    }
+    0.0
 }
 
-fn prefix_sequence_matches(short: &str, full: &str, chars: usize) -> bool {
-    if !short.is_ascii() || full.len() <= short.len() || short.len() < chars || chars < 2 {
+fn prefix_sequence_matches(short: &str, full: &str, pronunciation: Pronunciation) -> bool {
+    if full.len() <= short.len() || short.len() < pronunciation.count || pronunciation.count < 2 {
         return false;
     }
-    let Some(syllables) = segment_pinyin(full).filter(|s| s.len() == chars) else {
-        return false;
-    };
     let short = short.as_bytes();
-    // At most 64 code bytes; each syllable contributes at least one matching character.
-    let mut reachable = [false; MAX_INPUT_BYTES + 1];
+    let mut reachable = [false; MAX_LEARNED_CODE_BYTES + 1];
     reachable[0] = true;
-    for syllable in syllables {
-        let mut next = [false; MAX_INPUT_BYTES + 1];
+    let mut start = 0;
+    for end in pronunciation.ends[..pronunciation.count]
+        .iter()
+        .copied()
+        .map(usize::from)
+    {
+        let syllable = &full.as_bytes()[start..end];
+        start = end;
+        let mut next = [false; MAX_LEARNED_CODE_BYTES + 1];
         for pos in 0..short.len() {
             if reachable[pos] {
                 for n in 1..=syllable.len().min(short.len() - pos) {
-                    if syllable.as_bytes()[..n] == short[pos..pos + n] {
+                    if syllable[..n] == short[pos..pos + n] {
                         next[pos + n] = true;
                     }
                 }
@@ -1368,5 +1454,78 @@ pub(crate) enum SessionError {
 impl From<EngineError> for SessionError {
     fn from(_: EngineError) -> Self {
         Self::Backend
+    }
+}
+
+#[cfg(test)]
+mod learning_rank_tests {
+    use super::*;
+
+    fn rec(count: u32, last_seen_ms: u64, corrections: u32) -> LearningMatch {
+        LearningMatch {
+            stats: LearnedStats {
+                count,
+                last_seen_ms,
+                corrections,
+            },
+            strength: 1.0,
+            preview: false,
+            preview_correction: false,
+        }
+    }
+
+    #[test]
+    fn frequency_saturates_and_decays_without_overriding_context() {
+        let now = 200 * DAY_MS;
+        let same_time = now - 120 * DAY_MS;
+        let large_prior = rec(u32::MAX, same_time, 0);
+        assert!(learning_score(large_prior, now) < 0.02);
+        assert!(learning_score(rec(u32::MAX, now, 0), now) <= 0.92);
+        assert_eq!(learning_score(rec(128, 0, 0), now), 0.0);
+    }
+
+    #[test]
+    fn repeated_exact_correction_remains_meaningful_days_after_reopen() {
+        let now = 200 * DAY_MS;
+        let correct = rec(3, now - 3 * DAY_MS, 1);
+        let competitor = rec(u32::MAX, now - 2 * DAY_MS, 0);
+        let recalled_base = 0.25;
+        assert!(
+            recalled_base + learning_score(correct, now) + repeated_preference(correct, now)
+                > base_for_position(0) + learning_score(competitor, now)
+        );
+        assert_eq!(repeated_preference(rec(2, now, 1), now), 0.0);
+        assert_eq!(repeated_preference(rec(32, now, 0), now), 0.0);
+        assert!(repeated_preference(correct, now + 70 * DAY_MS) < 0.05);
+    }
+
+    #[test]
+    fn aliases_require_whole_phrase_prefix_alignment_and_reverse_evidence() {
+        let strength = |record, query, chars, listed| {
+            alias_strength(
+                record,
+                Pronunciation::parse(record),
+                query,
+                Pronunciation::parse(query),
+                chars,
+                listed,
+            )
+        };
+        assert_eq!(strength("nihao", "nh", 2, false), 0.66);
+        assert_eq!(strength("nihao", "nih", 2, false), 0.66);
+        assert_eq!(strength("nh", "nihao", 2, true), 0.52);
+        assert_eq!(strength("nh", "nihao", 2, false), 0.0);
+        assert_eq!(strength("nihao", "nihai", 2, true), 0.0);
+        assert_eq!(strength("nihao", "ni", 2, true), 0.0);
+        assert_eq!(strength("nihao", "nih", 3, true), 0.0);
+    }
+
+    #[test]
+    fn accepts_long_bounded_phrases_without_broadening_code_shape() {
+        assert!(learning_key("nihao", &"词".repeat(MAX_HAN_CHARS)).is_some());
+        assert!(learning_key("nihao", &"词".repeat(MAX_HAN_CHARS + 1)).is_none());
+        assert!(learning_key("ni5hao", "词组").is_none());
+        assert!(learning_key("ni'hao", "词组").is_some());
+        assert!(learning_key(&"x".repeat(MAX_LEARNED_CODE_BYTES + 1), "词组").is_none());
     }
 }

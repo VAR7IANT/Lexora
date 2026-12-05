@@ -683,6 +683,14 @@ private:
             if (learn_state_ == LearnState::StoreUnavailable) learn_state_ = LearnState::Ready;
             return;
         }
+        if (loaded == lexora_learning::SnapshotResult::Corrupt) {
+            // A proven invalid store must not keep influencing ranking. Clear
+            // only the in-memory durable snapshot; preserve disk and preview.
+            if (api_.lexora_replace_learning_snapshot(session_) == LEXORA_OK)
+                learned_revision_.reset();
+            learn_state_ = LearnState::StoreUnavailable;
+            return;
+        }
         if (loaded == lexora_learning::SnapshotResult::Unavailable ||
             api_.lexora_replace_learning_snapshot(session_) != LEXORA_OK) {
             learn_state_ = LearnState::StoreUnavailable;
@@ -1094,9 +1102,9 @@ private:
             case 2: model.font_percent = 120; break;
             default: model.font_percent = 100; break;
         }
-        if (read_setting(lexora_version::kDevModeSetting)) {
+        if (!private_ && scope_ != LEXORA_SENSITIVE && read_setting(lexora_version::kDevModeSetting)) {
             model.dev_label = lexora_version::dev_label();
-            if (scope_ == LEXORA_TEXT_FIELD && !private_) {
+            if (scope_ == LEXORA_TEXT_FIELD) {
                 if (api_.lexora_candidate_diagnostic) {
                     uint32_t count = 0;
                     if (api_.lexora_candidate_diagnostic(session_, 0, nullptr, 0, &count) == LEXORA_BUFFER &&
@@ -1111,6 +1119,8 @@ private:
                 }
                 model.dev_label += L"\n";
                 model.dev_label += learning_label(learn_state_);
+            } else {
+                model.dev_label += L"\n未学习：不是已确认的普通文本框";
             }
         }
         shown_page_ = state.page;

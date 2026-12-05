@@ -106,7 +106,7 @@ pub(crate) fn suggest_with_learned(
     }
 
     ranked.sort_unstable_by_key(|&(tier, src, secondary, freq, word)| {
-        (tier, src, secondary, freq, Reverse(word.len()))
+        (tier, src, secondary, freq, Reverse(word.len()), word)
     });
     let mut out: Vec<(String, u8)> = Vec::with_capacity(limit);
     for (tier, _, _, _, word) in ranked {

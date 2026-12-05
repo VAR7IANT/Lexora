@@ -62,13 +62,14 @@ struct RecordResult {
     bool evicted = false;
 };
 
-enum class SnapshotResult { Unchanged, Changed, Unavailable };
+enum class SnapshotResult { Unchanged, Changed, Unavailable, Corrupt };
 
 struct Summary {
     std::vector<Entry> entries;  // sorted by last_seen_ms desc
     uint64_t total_commits = 0;
     uint32_t tier_counts[4]{0, 0, 0, 0};
     int avg_mastery_percent = 0;
+    bool storage_available = false;  // A missing file is a valid empty store.
 };
 
 inline Mastery mastery_of(uint32_t count) {
@@ -210,23 +211,35 @@ inline bool dpapi_protect(const std::vector<uint8_t>& plain, std::vector<uint8_t
     return true;
 }
 
-inline bool dpapi_unprotect(const std::vector<uint8_t>& cipher, std::vector<uint8_t>& plain) {
+enum class StoreRead { Ok, Unavailable, Corrupt };
+
+inline StoreRead dpapi_unprotect(const std::vector<uint8_t>& cipher, std::vector<uint8_t>& plain) {
     HMODULE mod = crypt32();
-    if (!mod) return false;
+    if (!mod) return StoreRead::Unavailable;
     static const auto fn = reinterpret_cast<CryptUnprotectDataFn>(
         reinterpret_cast<void*>(GetProcAddress(mod, "CryptUnprotectData")));
-    if (!fn) return false;
+    if (!fn) return StoreRead::Unavailable;
     static const uint8_t kEntropy[] = "Lexora.LearningLog.v1";
     CryptoBlob in{static_cast<DWORD>(cipher.size()), const_cast<BYTE*>(cipher.data())};
     CryptoBlob ent{static_cast<DWORD>(sizeof(kEntropy) - 1), const_cast<BYTE*>(kEntropy)};
-    CryptoBlob dec{};
-    if (!fn(&in, nullptr, &ent, nullptr, nullptr, kCryptProtectUiForbidden, &dec) || !dec.pbData) {
-        return false;
+    struct Decoded {
+        CryptoBlob value{};
+        ~Decoded() {
+            if (!value.pbData) return;
+            SecureZeroMemory(value.pbData, value.cbData);
+            LocalFree(value.pbData);
+        }
+    } dec;
+    if (!fn(&in, nullptr, &ent, nullptr, nullptr, kCryptProtectUiForbidden, &dec.value)) {
+        const DWORD error = GetLastError();
+        if (error == ERROR_INVALID_DATA || error == static_cast<DWORD>(NTE_BAD_DATA))
+            return StoreRead::Corrupt;
+        return StoreRead::Unavailable;
     }
-    plain.assign(dec.pbData, dec.pbData + dec.cbData);
-    SecureZeroMemory(dec.pbData, dec.cbData);
-    LocalFree(dec.pbData);
-    return true;
+    if (!dec.value.pbData || !dec.value.cbData || dec.value.cbData > kMaxBlobBytes)
+        return StoreRead::Corrupt;
+    plain.assign(dec.value.pbData, dec.value.pbData + dec.value.cbData);
+    return StoreRead::Ok;
 }
 
 inline std::wstring store_dir() {
@@ -317,7 +330,12 @@ inline bool read_file_bytes(const std::wstring& path, std::vector<uint8_t>& out,
         return false;
     }
     LARGE_INTEGER sz{};
-    if (!GetFileSizeEx(f, &sz) || sz.QuadPart <= 0 || static_cast<size_t>(sz.QuadPart) > kMaxBlobBytes) {
+    if (!GetFileSizeEx(f, &sz)) {
+        CloseHandle(f);
+        SetLastError(ERROR_READ_FAULT);
+        return false;
+    }
+    if (sz.QuadPart <= 0 || static_cast<uint64_t>(sz.QuadPart) > kMaxBlobBytes) {
         CloseHandle(f);
         SetLastError(ERROR_INVALID_DATA);
         return false;
@@ -451,21 +469,26 @@ inline std::vector<uint8_t> serialize_entries(const std::vector<Entry>& entries)
 }
 
 // Missing is empty; every other read/decryption/format failure must block writes.
-inline bool load_unlocked(std::vector<Entry>& entries, StoreRevision* revision = nullptr) {
+inline StoreRead load_unlocked(std::vector<Entry>& entries, StoreRevision* revision = nullptr) {
     entries.clear();
     const auto path = store_path();
-    if (path.empty()) return false;
+    if (path.empty()) return StoreRead::Unavailable;
     std::vector<uint8_t> cipher;
     if (!read_file_bytes(path, cipher, revision)) {
-        if (!absent(GetLastError())) return false;
+        const DWORD error = GetLastError();
+        if (error == ERROR_INVALID_DATA) return StoreRead::Corrupt;
+        if (!absent(error)) return StoreRead::Unavailable;
         if (revision) *revision = {};
-        return true;
+        return StoreRead::Ok;
     }
     std::vector<uint8_t> plain;
-    if (!dpapi_unprotect(cipher, plain)) return false;
-    const bool valid = parse_entries(plain, entries);
-    if (!plain.empty()) SecureZeroMemory(plain.data(), plain.size());
-    return valid;
+    const auto decoded = dpapi_unprotect(cipher, plain);
+    if (decoded != StoreRead::Ok) return decoded;
+    struct ClearPlain {
+        std::vector<uint8_t>& bytes;
+        ~ClearPlain() { if (!bytes.empty()) SecureZeroMemory(bytes.data(), bytes.size()); }
+    } clear{plain};
+    return parse_entries(plain, entries) ? StoreRead::Ok : StoreRead::Corrupt;
 }
 
 inline bool save_unlocked(const std::vector<Entry>& entries) {
@@ -490,8 +513,10 @@ inline SnapshotResult load_snapshot_since(const std::optional<StoreRevision>& kn
     if (!observed.has_value()) return SnapshotResult::Unavailable;
     if (known && *known == *observed) return SnapshotResult::Unchanged;
     detail::ScopedMutex lock;
-    if (!lock.locked || !detail::load_unlocked(entries, &revision))
-        return SnapshotResult::Unavailable;
+    if (!lock.locked) return SnapshotResult::Unavailable;
+    const auto result = detail::load_unlocked(entries, &revision);
+    if (result == detail::StoreRead::Corrupt) return SnapshotResult::Corrupt;
+    if (result != detail::StoreRead::Ok) return SnapshotResult::Unavailable;
     return known && *known == revision ? SnapshotResult::Unchanged : SnapshotResult::Changed;
 }
 
@@ -508,8 +533,8 @@ inline uint32_t retention_value(const Entry& e, uint64_t now_ms) {
 inline Summary load_summary() {
     Summary out{};
     detail::ScopedMutex lock;
-    if (!lock.locked) return out;
-    detail::load_unlocked(out.entries);
+    if (!lock.locked || detail::load_unlocked(out.entries) != detail::StoreRead::Ok) return out;
+    out.storage_available = true;
 
     std::sort(out.entries.begin(), out.entries.end(), [](const Entry& a, const Entry& b) {
         if (a.last_seen_ms != b.last_seen_ms) return a.last_seen_ms > b.last_seen_ms;
@@ -548,7 +573,7 @@ inline bool record_word(const std::wstring& raw_code, const std::wstring& raw_wo
 
     std::vector<Entry> entries;
     StoreRevision previous{};
-    if (!detail::load_unlocked(entries, &previous)) return false;
+    if (detail::load_unlocked(entries, &previous) != detail::StoreRead::Ok) return false;
 
     const uint64_t wall_ms = now_epoch_ms();
     uint64_t now = wall_ms;

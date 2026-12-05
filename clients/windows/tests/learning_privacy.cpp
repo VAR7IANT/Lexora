@@ -51,7 +51,8 @@ int wmain(int argc, wchar_t** argv) {
         check(record_word(L"nodeseek", L"nodeseek"), "encrypted record write failed");
         check(!record_word(L"world", L"world", MAXDWORD), "stale generation accepted");
         auto summary = load_summary();
-        check(summary.entries.size() == 1 && summary.total_commits == 1, "encrypted roundtrip failed");
+        check(summary.storage_available && summary.entries.size() == 1 && summary.total_commits == 1,
+              "encrypted roundtrip failed");
         std::vector<uint8_t> cipher;
         check(detail::read_file_bytes(detail::store_path(), cipher), "cipher file missing");
         const std::string bytes(cipher.begin(), cipher.end());
@@ -60,11 +61,39 @@ int wmain(int argc, wchar_t** argv) {
         corrupt[corrupt.size() / 2] ^= 0xff;
         check(detail::write_file_atomic(detail::store_dir(), detail::store_path(), corrupt), "cannot inject corruption");
         check(!record_word(L"world", L"world"), "corrupt store treated as empty");
+        check(!load_summary().storage_available, "unreadable store displayed as empty");
         std::vector<uint8_t> after;
         check(detail::read_file_bytes(detail::store_path(), after) && after == corrupt, "corrupt ciphertext overwritten");
         check(detail::write_file_atomic(detail::store_dir(), detail::store_path(), cipher), "cannot restore backup");
         check(load_summary().total_commits == 1, "backup restore lost count");
+
+        // A sharing violation is transient. A decryptable but invalid payload
+        // is proven corrupt; neither may be overwritten with empty learning.
+        StoreRevision fault_revision{};
+        const auto path = detail::store_path();
+        HANDLE locked = CreateFileW(path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING,
+                                    FILE_ATTRIBUTE_NORMAL, nullptr);
+        check(locked != INVALID_HANDLE_VALUE, "cannot open exclusive read fixture");
+        if (locked != INVALID_HANDLE_VALUE) {
+            check(load_snapshot_since(std::nullopt, entries, fault_revision) == SnapshotResult::Unavailable,
+                  "transient sharing violation classified as corruption");
+            check(!load_summary().storage_available, "sharing violation displayed as empty store");
+            CloseHandle(locked);
+        }
+        std::vector<uint8_t> invalid_cipher;
+        const std::vector<uint8_t> invalid_plain{0};
+        check(detail::dpapi_protect(invalid_plain, invalid_cipher) &&
+              detail::write_file_atomic(detail::store_dir(), path, invalid_cipher),
+              "cannot write authenticated corrupt fixture");
+        check(load_snapshot_since(std::nullopt, entries, fault_revision) == SnapshotResult::Corrupt,
+              "invalid authenticated payload not classified as corruption");
+        check(!record_word(L"world", L"world") && !load_summary().storage_available,
+              "authenticated invalid data did not block writes and read status");
+        after.clear();
+        check(detail::read_file_bytes(path, after) && after == invalid_cipher, "invalid data overwritten");
         check(clear_all(), "isolated store cleanup failed");
+        check(load_summary().storage_available && load_summary().entries.empty(),
+              "valid empty store was reported inaccessible");
 
         // Reproduce an existing encrypted V1 store, then upgrade in place on
         // a confirmed new record. No test relies on clearing an existing user store.
