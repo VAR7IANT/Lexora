@@ -16,3 +16,19 @@ dist/
 .vscode/
 /server/bin/
 coverage/
+# Training raw data, checkpoints, and large local model artifacts
+training/datasets/raw/
+training/datasets/processed/
+training/checkpoints/
+training/runs/
+models/weights/
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.bin
+!core/rime/tests/data/*.bin
+__pycache__/
+*.pyc
+.pytest_cache/
+

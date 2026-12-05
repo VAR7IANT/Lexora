@@ -1,0 +1,25 @@
+{
+  "checkpoint_time": "2026-12-05T19:38:00+08:00",
+  "release_version": "v0.1.0-alpha.3",
+  "branch": "feat/v0.1.0-alpha.3",
+  "bundled_model": {
+    "manifest": "models/manifests/lexora-context-lm-v2.json",
+    "filename": "v3_gru_6m_20261205_071513.lxmd",
+    "bytes": 6373893,
+    "sha256": "6de482a54728d9f6bc047cf4da7ff31cbf5243c6fe374361b307423cc1be45c0"
+  },
+  "colab_state": {
+    "active_sessions": 0,
+    "active_assignments": 0,
+    "usage_rate_per_hr": 0.0,
+    "current_balance_cu": 196.73,
+    "stage_start_balance_cu": 198.19,
+    "stage_spent_cu": 1.46,
+    "stage_cap_cu": 20.0,
+    "hard_floor_cu": 25.0
+  },
+  "next_training_round": {
+    "command": "python training/scripts/run_colab_v3_suite.py --models v3_gru_10m,v3_gru_15m,v3_transformer_10m,v3_gru_6m_kd --max-cu 18.0",
+    "notes": "v3_gru_6m is already shipped in v0.1.0-alpha.3. Next round will finish multi-scale comparison (10M GRU, 15M GRU teacher, 10M Transformer, 6M KD student), address Rime long-sentence RecallMiss & jianpin ranking, and unify Windows TSF with encrypted SQLite."
+  }
+}

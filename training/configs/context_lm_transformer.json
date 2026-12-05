@@ -1,0 +1,22 @@
+{
+  "stage": "phase_e_transformer_full",
+  "gpu": "A100",
+  "gpu_fallback": ["A100", "L4", "T4"],
+  "stage_max_cu": 25.0,
+  "estimated_cost_cu": 1.8,
+  "max_duration_sec": 3600,
+  "arch": "transformer",
+  "vocab_size": 5500,
+  "hidden_dim": 256,
+  "num_layers": 4,
+  "num_heads": 4,
+  "seq_len": 64,
+  "batch_size": 384,
+  "max_steps": 6000,
+  "eval_every": 1000,
+  "patience": 4,
+  "lr": 0.0018,
+  "wiki_max_docs": 250000,
+  "seed": 42,
+  "next_stage": "phase_f_selection_and_reranker"
+}

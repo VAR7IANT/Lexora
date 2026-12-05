@@ -24,6 +24,8 @@ public:
     decltype(&::lexora_text) lexora_text = nullptr;
     decltype(&::lexora_finish_commit) lexora_finish_commit = nullptr;
     decltype(&::lexora_record_learned) lexora_record_learned = nullptr;
+    decltype(&::lexora_load_model) lexora_load_model = nullptr;
+    decltype(&::lexora_set_context) lexora_set_context = nullptr;
 
     bool load(const std::wstring& dir) {
         if (module_) return true;
@@ -45,6 +47,8 @@ public:
             symbol(lexora_text, "lexora_text") &&
             symbol(lexora_finish_commit, "lexora_finish_commit");
         symbol(lexora_record_learned, "lexora_record_learned");
+        symbol(lexora_load_model, "lexora_load_model");
+        symbol(lexora_set_context, "lexora_set_context");
         if (complete && lexora_abi_version() == 1) return true;
         FreeLibrary(module_);
         module_ = nullptr;

@@ -6,11 +6,11 @@
 
 | 指标 | 目标 | 当前结果 |
 | --- | --- | --- |
-| 热状态单次按键候选响应 P95 | ≤ 20 ms | 未测量 |
-| 常用词检索 | ≤ 10 ms | 未测量 |
-| 长句候选生成 P95 | ≤ 50 ms | 未测量 |
-| 桌面端核心进程空闲内存 | ≤ 80 MB | 未测量 |
-| 同步服务空闲内存 | 尽可能低（256 MB VPS 可运行） | 未测量 |
+| 热状态单次按键候选响应 P95 | ≤ 10 ms（Alpha.3 目标） | **6.37 ms**（10,088 条 `v3_large` 6,550 次热键，含 6.08 MiB `v3_gru_6m` 模型；`comprehensive.tsv` 为 **6.62 ms**，低配单 E-core 节流经自适应熔断后为 **22.85 ms**；仅传统算法为 4.94 ms） |
+| 常用词检索 | ≤ 2 ms（Alpha.3 P50 目标） | **0.53 ms**（`comprehensive.tsv` 热态 P50；10k `v3_large` 为 **0.74 ms**；低配单 E-core 为 **1.26 ms**） |
+| 长句候选生成 P95 | ≤ 50 ms | **8.62 ms**（`alpha.tsv` 1,134 次热键，含 4-row 分块 INT8 + 增量长句前缀缓存） |
+| 桌面端核心进程峰值内存 | ≤ 80 MiB | 离线核心基准进程峰值 Working Set **30.26 MiB**（含 librime + 6.08 MiB `v3_gru_6m` INT8 模型 + 10,088 条评测；完整桌面 TSF 宿主空闲内存待真机交互验收） |
+| 同步服务空闲内存 | 尽可能低（256 MB VPS 可运行） | 未测量（待真实 VPS 实测） |
 
 每条结果必须同时记录：CPU 型号、内存、操作系统版本、词库规模、样本集版本、测量工具与命令、日期、提交哈希。
 
@@ -92,3 +92,33 @@ import_tables:
 10,773 次键事件的 P50 为 0.093 ms，P95 为 2.182 ms，峰值 RSS 为 19,760 KiB。加入六条保守的拼写派生规则后，错拼 Top‑5 从 2/8 提高到 6/8。中英文混输仍有明确的质量缺口。桌面 UI、完整应用输入及微软拼音的对照数据待测。
 
 先使用 [固定的词库源](../dictionaries/rime/sources.json) 和 `dictionaries/rime/` 的 YAML 方案通过 librime 1.13.1 的 `rime_deployer --build` 生成预编译资源。把 OpenCC 的 `t2s.json`、`TSPhrases.ocd2` 和 `TSCharacters.ocd2` 放在目标资源目录的 `opencc/`。然后运行 `cargo run --release --locked -p lexora-desktop --features native --example alpha_quality -- <预编译资源目录> benchmarks/quality/alpha.tsv`。
+
+## 2026-12-05 Alpha.2 隐私修复验证边界
+
+本轮运行单元/集成、MSVC 编译和 DPAPI 回归，没有采集真实 TSF 按键、长句响应或空闲内存。因此 P95 ≤20ms / ≤50ms 与 ≤80MB 仍是目标，不能由测试通过推导达标。实际编辑确认需要短范围读取和加密写盘，后续应在 Windows 应用场景中专门测量该路径。
+
+## 2026-12-05 智能输入算法强化评测（Windows x64 Release）
+
+- **测试环境**：Windows 11 Home China (10.0.26200)、Intel Core i7-14700HX (20C/28T)、15.8 GB RAM、Rust 1.97.1 Release (`x86_64-pc-windows-msvc`)、`librime 1.13.1`。
+- **词库与模型**：本地预编译 Luna Pinyin + Rime Essay + OpenCC t2s（`C:\Program Files\Lexora Alpha\rime`），可选加载 `LXMD v1` 离线量化模型 `lexora-context-lm-gru-v1`（3.89M 参数 2 层 INT8 GRU，`4,919,541` 字节 = 4.69 MB，详见 [模型清单](../models/manifests/lexora-context-lm-v1.json) 与 [消融选型报告](../training/reports/ablation-and-model-selection.md)）。
+- **独立评测集（共 481 条，全部零泄漏隔离于训练语料之外）**：
+  - `benchmarks/quality/alpha.tsv`（54 条历史连续组字基线）
+  - `benchmarks/quality/comprehensive.tsv`（315 条 13 类全维度输入评测）
+  - `benchmarks/quality/homophone_context.tsv`（57 条纯同音异义上下文消歧评测）
+  - `benchmarks/quality/next_word.tsv`（20 条上下文下一词联想评测）
+  - `benchmarks/quality/protected.tsv`（35 条 URL / IP / 路径 / 命令 / 代码 / 型号保护评测）
+- **测量工具与命令**：`quality_bench.exe <预编译词库目录> <评测集TSV> 2 [--baseline | --fuzzy-auto] [--model <LXMD路径>]`（第 1 遍预热，第 2 遍记录热态延迟；峰值 Working Set 通过 Win32 `GetProcessMemoryInfo` 测量）与 `suite_eval.exe`。
+
+### 端到端五组消融结果
+
+| 配置 | 模型体积 | `alpha.tsv` (54) Top-1 / Top-5 | `comprehensive.tsv` (315) Top-1 / Top-5 / MRR / CER | `homophone_context.tsv` (57) Top-1 / Top-3 / MRR | `comprehensive` 热态 P50 / P95 | 进程峰值 WS |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 原生 Rime 基线 (`--baseline`) | — | 64.8% / 72.2% | 67.6% / 74.9% / 0.708 / 0.308 | 36.8% / 82.5% / 0.606 | 0.204 / 5.040 ms | 16.71 MB |
+| + Phase C 传统算法（0 CU） | 0 MB | 88.9% / 96.3% | 94.6% / 98.4% / 0.964 / 0.037 | 35.1% / 80.7% / 0.593 | 0.561 / 5.238 ms | 17.24 MB |
+| + Phase D Pilot GRU (2.07M) | 2.94 MB | 88.9% / 96.3% | 93.3% / 98.4% / 0.957 / 0.043 | 45.6% / 78.9% / 0.627 | 0.940 / 10.938 ms | 23.43 MB |
+| **+ Phase E Full GRU (3.89M，选定默认)** | **4.69 MB** | **92.6% / 98.1%** | **95.6% / 98.7% / 0.970 / 0.033** | **61.4% / 94.7% / 0.779** | **0.953 / 16.467 ms** | **25.50 MB** |
+| + Phase E Causal Transformer (4.05M, KV-Cache) | 4.90 MB | 90.7% / 96.3% | 95.2% / 98.4% / 0.967 / 0.036 | 56.1% / 93.0% / 0.737 | 0.937 / 12.740 ms | 25.79 MB |
+
+- **分类细项（选定默认 Full GRU 4.69 MB，`comprehensive.tsv` 315 条）**：上下文消歧 30/30（100%）、专业术语 35/35（100%）、中英文混输 30/30（100%，较基线 0% 修复）、低频词与新词 15/15（100%）、多音字 15/15（100%）、模糊音 20/20（100%）、简繁体 10/10（100%）、高频词 29/30（96.7%）、单字输入 19/20（95.0%）、日常短句 23/25（92.0%）、长句 23/25（92.0%）、错拼 27/30（90.0%）、简拼 25/30（83.3%，Top-5 100%）。
+- **专项校验**：`next_word.tsv` 联想 Top-1 = 16/20（80.0%）、Top-5 = 20/20（100.0%）；`protected.tsv` 受保护实体误触发率 0%（35/35 通过）；密码框与隐私模式上下文/联想隔离 `PASS`；模型加载耗时 **10.51 ms**。
+- **待真机验证项**：Windows 10/11 真实应用（Notepad / Edge / VS Code / 密码框）中的 TSF 候选窗交互体验，以及与微软拼音的同设备对照数据（已准备对比脚本 [windows-ms-pinyin-compare.ps1](../scripts/windows-ms-pinyin-compare.ps1) 与记录表 [windows-comparison-worksheet.md](../training/reports/windows-comparison-worksheet.md)，在拿到真机对照数据前不声称达到或超过微软拼音）。

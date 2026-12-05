@@ -2,6 +2,33 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
+## [0.1.0-alpha.3] - 2026-12-05（内测第三版）
+
+### 新增
+
+- **离线智能输入算法管线与神经上下文模型 (`lexora-context-lm-v2`)**：
+  - 集成全新口语+百科+同音词对比学习训练的 **6.08 MiB INT8 2 层 GRU 模型**（5.11M 参数，纯 Rust `#![forbid(unsafe_code)]` 固定算子 `LXMD v1` 格式），10,088 条零泄漏评测中同音词及多音字 Top-1 达 **94.2%**（较传统算法 +13.7%，较 v1 +4.6%），历史下一词基线恢复 **100.0%**，开放域下一词较 v1 提升 3 倍。
+  - 新增小鹤双拼与微软双拼方案（`core/intelligence/src/shuangpin.rs`），支持通过 C ABI 与设置页面独立切换。
+  - 新增 10,088 条独立可追溯评测集（`benchmarks/quality/v3_large/`）与 Release 评测器 `v3_eval`。
+- **Windows 10/11 TSF 客户端增强与离线安装包**：
+  - 自动加载随包内置的 `models\lexora-context-lm.lxmd` 并强制执行 64 位 SHA-256 完整性校验；模型缺失或篡改时自动无感回退至传统/原生 Rime 引擎。
+  - 设置程序（`LexoraSettings.exe`）新增全部 7 项独立算法开关（智能增强总开关、离线神经模型、模糊音、繁体输出、下一词联想、双拼方案、单按 Shift 切换中英文）。
+  - 新增跨应用切换焦点时自动清空短上下文（`cancel_focus`），防止上下文跨窗口泄漏。
+  - 安装程序支持 `alpha.2 -> alpha.3` 原地覆盖升级（保留用户数据并自动避让被占用 DLL/模型文件），卸载时弹窗询问是否保留或删除本地个人设置与学习数据。
+- **持久化与隐私测试**：
+  - `PersonalLearner` 与 `UserDictionary` 完成同步/落盘/清除桥接，新增加密 SQLite（`XChaChaCodec`）4 线程并发写入、数据库损坏防覆盖与墓碑清除集成测试。
+  - 合并 Alpha.2 Windows DPAPI 隐私学习日志加固并实测通过。
+
+### 优化
+
+- **CPU 推理性能**：实现 4-row 分块 SIMD 友好 INT8 矩阵乘、零堆分配 `GruScratch`、单次前向长句增量前缀缓存、64 项隐私隔离 `RankCache` 与低配 CPU 自适应 EMA 熔断保护；高性能核热态延迟降至 **P50 0.53–0.74 ms / P95 6.37–6.62 ms**，单 E-core 低配核 P95 提速 **2.83 倍**，进程峰值内存仅 **30.26 MiB**。
+- **技术实体保护与混输精度**：补充带参数命令行保护规则，500/500 受保护实体达 **100.0%**；修复纯拼音中间短缩写误切分问题。
+
+### 安全与修复
+
+- **模型解析与 C ABI 安全加固（修复 6 项 P0/P1）**：拦截畸形 `.lxmd` 二进制 OOM 分配炸弹与整数溢出；强制校验 64 位十六进制 SHA-256（拒绝 `NULL`/空哈希）；补全 GRU/Transformer 全权重维度边界校验；解除 `lexora_open` 持锁构造 `RimeEngine` 的锁序风险；修复翻页候选漂移、选词越界及提交计数重复累加。
+- 详见 [docs/security-privacy-audit-alpha3.md](docs/security-privacy-audit-alpha3.md)、[training/reports/v3-ablation-report.md](training/reports/v3-ablation-report.md) 与 [docs/windows-install-alpha3.md](docs/windows-install-alpha3.md)。
+
 ## [未发布]
 
 ### 新增

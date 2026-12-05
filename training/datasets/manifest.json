@@ -1,0 +1,83 @@
+{
+  "dataset_version": "lexora-corpus-v1.0",
+  "generated_at_utc": "2026-12-04T18:03:47Z",
+  "seed": 42,
+  "sources": {
+    "jieba_dict": {
+      "name": "fxsjy/jieba dict.txt",
+      "url": "https://raw.githubusercontent.com/fxsjy/jieba/67fa2e36e72f69d9134b8a1037b83fbb070b9775/jieba/dict.txt",
+      "version": "67fa2e36e72f69d9134b8a1037b83fbb070b9775",
+      "license": "MIT",
+      "training_allowed": true,
+      "redistribution_notes": "Retain MIT copyright and permission notice.",
+      "model_artifact_notes": "Permissive MIT; no copyleft restriction on trained weights.",
+      "filename": "jieba_dict.txt",
+      "local_bytes": 5071852,
+      "sha256": "7197c3211ddd98962b036cdf40324d1ea2bfaa12bd028e68faa70111a88e12a8",
+      "downloaded": true
+    },
+    "pinyin_data": {
+      "name": "mozillazg/pinyin-data pinyin.txt",
+      "url": "https://raw.githubusercontent.com/mozillazg/pinyin-data/056e333e26926c3f532519264ec32a6c71aafed2/pinyin.txt",
+      "version": "056e333e26926c3f532519264ec32a6c71aafed2",
+      "license": "MIT",
+      "training_allowed": true,
+      "redistribution_notes": "Retain MIT copyright and permission notice.",
+      "model_artifact_notes": "Permissive MIT.",
+      "filename": "pinyin.txt",
+      "local_bytes": 985560,
+      "sha256": "57f110a03bf8f67a445fc3be2f61dad87bef172f2e9a73ebc3519a2e938d6d0f",
+      "downloaded": true
+    },
+    "phrase_pinyin_data": {
+      "name": "mozillazg/phrase-pinyin-data large_pinyin.txt",
+      "url": "https://raw.githubusercontent.com/mozillazg/phrase-pinyin-data/99b9fa87503f6598c94dd7c083c170b71675410b/large_pinyin.txt",
+      "version": "99b9fa87503f6598c94dd7c083c170b71675410b",
+      "license": "MIT",
+      "training_allowed": true,
+      "redistribution_notes": "Retain MIT copyright and permission notice.",
+      "model_artifact_notes": "Permissive MIT.",
+      "filename": "large_pinyin.txt",
+      "local_bytes": 9149980,
+      "sha256": "6d88cd05ad11fcd4f855eea2a5a9c639a3c2edc3ea754d2ab402ba128dbe3d2b",
+      "downloaded": true
+    },
+    "wikipedia_cn_filtered": {
+      "name": "pleisto/wikipedia-cn-20230720-filtered",
+      "url": "https://huggingface.co/datasets/pleisto/wikipedia-cn-20230720-filtered/resolve/4cef256a3f426ae1d3f6930c8cd59a32d785d99d/wikipedia-cn-20230720-filtered.json",
+      "version": "4cef256a3f426ae1d3f6930c8cd59a32d785d99d",
+      "license": "CC-BY-SA-4.0",
+      "training_allowed": true,
+      "redistribution_notes": "Wikimedia CC BY-SA 4.0 attribution; raw text not bundled in Lexora client.",
+      "model_artifact_notes": "Used strictly for statistical/neural language model training; no verbatim passages embedded.",
+      "filename": "wikipedia-cn-20230720-filtered.json",
+      "downloaded": false
+    }
+  },
+  "cleaning": {
+    "unicode_normalization": "NFC",
+    "pii_scrubbed": true,
+    "dedup_dropped": 0,
+    "benchmark_leak_dropped": 0,
+    "holdout_count": 223
+  },
+  "splits": {
+    "lm_paragraphs": {
+      "train": 23,
+      "val": 1,
+      "test": 1
+    },
+    "lm_chars": {
+      "train": 632,
+      "val": 28,
+      "test": 26
+    },
+    "rerank_groups": {
+      "train": 70093,
+      "val": 2285,
+      "test": 2205
+    }
+  },
+  "vocab_size": 5000,
+  "word_freq_entries": 120000
+}

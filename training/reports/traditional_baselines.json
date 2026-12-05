@@ -1,0 +1,65 @@
+{
+  "dataset_version": "lexora-corpus-v1.0",
+  "train_groups": 12000,
+  "val_groups": 2000,
+  "test_groups": 2000,
+  "cu_cost": 0.0,
+  "models": {
+    "rime_rank_only": {
+      "val": {
+        "groups": 2000,
+        "top1": 0.6485,
+        "top3": 1.0,
+        "mrr": 0.8243
+      },
+      "test": {
+        "groups": 2000,
+        "top1": 0.6485,
+        "top3": 1.0,
+        "mrr": 0.8243
+      }
+    },
+    "unigram_freq": {
+      "val": {
+        "groups": 2000,
+        "top1": 1.0,
+        "top3": 1.0,
+        "mrr": 1.0
+      },
+      "test": {
+        "groups": 2000,
+        "top1": 1.0,
+        "top3": 1.0,
+        "mrr": 1.0
+      }
+    },
+    "linear_pairwise_ltr": {
+      "val": {
+        "groups": 2000,
+        "top1": 0.944,
+        "top3": 1.0,
+        "mrr": 0.972
+      },
+      "test": {
+        "groups": 2000,
+        "top1": 0.9345,
+        "top3": 1.0,
+        "mrr": 0.9673
+      },
+      "weights": [
+        1.7815,
+        5.9223,
+        0.0,
+        0.0,
+        -0.3387,
+        -1.3447,
+        0.4504,
+        0.0
+      ]
+    },
+    "lightgbm_lambdarank": {
+      "status": "lightgbm_not_installed_locally"
+    }
+  },
+  "elapsed_sec": 0.94
+}

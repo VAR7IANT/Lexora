@@ -1,0 +1,42 @@
+{
+  "suite_version": "v3.0",
+  "seed": 20261205,
+  "isolation_policy": "Strict source-level blake2b(source:doc_id) % 100 >= 95 (final_test only) + exact substring holdout_texts.txt guard in training.",
+  "total_cases": 10088,
+  "legacy_481_preserved": true,
+  "files": {
+    "main_eval.tsv": 8488,
+    "next_word_eval.tsv": 600,
+    "protected_eval.tsv": 500,
+    "personalization_eval.tsv": 250,
+    "adversarial_eval.tsv": 250
+  },
+  "main_categories": {
+    "中英文混输": 700,
+    "全拼": 800,
+    "同音词及多音字": 1200,
+    "技术术语与编程表达": 558,
+    "日常中文对话": 1200,
+    "游戏办公学习生活": 630,
+    "简拼与混合简拼": 800,
+    "简繁体输入": 400,
+    "网络流行语": 400,
+    "错拼与误触": 800,
+    "长句与复杂句子": 1000
+  },
+  "sources": {
+    "Mxode/Chinese-Instruct (Chinese-QA-AFAF.jsonl)": {
+      "license": "CC BY-SA 4.0",
+      "commit": "1576ffc1e0b2",
+      "final_test_docs": 8804
+    },
+    "hfl/ruozhiba_gpt4 (ruozhiba_qa2449_gpt4o.json)": {
+      "license": "Apache-2.0",
+      "commit": "c581c5753c39",
+      "final_test_docs": 118
+    },
+    "mozillazg/phrase-pinyin-data & pinyin-data & fxsjy/jieba": {
+      "license": "MIT"
+    }
+  }
+}

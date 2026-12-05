@@ -2,6 +2,7 @@
 #include "candidate_window.h"
 #include "langbar.h"
 #include "learning_log.h"
+#include "pending_learning.h"
 #include "runtime.h"
 
 #include <initguid.h>
@@ -283,8 +284,11 @@ public:
                 return hr;
             }
             add_langbar_button();
+            install_dir_ = path;
             clear_generation_ = read_setting(L"ClearGeneration");
             private_ = read_setting(L"Private") != 0;
+            load_bundled_model_if_present();
+            sync_algorithm_options();
             hydrate_learned_if_needed();
             return hr;
         } catch (...) {
@@ -293,7 +297,6 @@ public:
         }
     }
     HRESULT STDMETHODCALLTYPE Deactivate() override {
-        confirm_pending_learn();
         cancel_focus();
         if (langbar_items_ && langbar_) langbar_items_->RemoveItem(langbar_.Get());
         langbar_items_.Reset();
@@ -311,7 +314,6 @@ public:
 
     HRESULT STDMETHODCALLTYPE OnSetFocus(BOOL foreground) override {
         if (!foreground) {
-            confirm_pending_learn();
             cancel_focus();
         }
         return S_OK;
@@ -320,13 +322,20 @@ public:
         if (!eaten) return E_POINTER;
         *eaten = FALSE;
         if (!session_ || !context) return S_OK;
-        if (pending_learn_.active && !composition_) {
-            observe_post_commit_key(vk);
-        }
         if (input_disabled(context)) {
+            shift_tap_armed_ = false;
             *eaten = composition_ != nullptr;
             return S_OK;
         }
+        if (vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT) {
+            const auto down = [](int k) { return GetKeyState(k) < 0; };
+            if (!down(VK_CONTROL) && !down(VK_MENU) && !down(VK_LWIN) && !down(VK_RWIN) &&
+                read_setting(L"ShiftToggleOff") == 0) {
+                shift_tap_armed_ = true;
+            }
+            return S_OK;
+        }
+        shift_tap_armed_ = false;
         const auto key = map_key(vk);
         if (key.kind) {
             *eaten = api_.lexora_would_handle(session_, key.kind, key.value) > 0 ||
@@ -341,6 +350,8 @@ public:
         if (!eaten) return E_POINTER;
         *eaten = FALSE;
         if (!session_ || !context) return S_OK;
+        if (vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT) return S_OK;
+        shift_tap_armed_ = false;
         const auto key = map_key(vk);
         if (!key.kind && !composition_) return S_OK;
         try {
@@ -353,13 +364,33 @@ public:
         }
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE OnTestKeyUp(ITfContext*, WPARAM, LPARAM, BOOL* eaten) override {
+    HRESULT STDMETHODCALLTYPE OnTestKeyUp(ITfContext* context, WPARAM vk, LPARAM, BOOL* eaten) override {
         if (!eaten) return E_POINTER;
         *eaten = FALSE;
+        if (shift_tap_armed_ && (vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT) &&
+            session_ && context && !input_disabled(context) &&
+            read_setting(L"ShiftToggleOff") == 0) {
+            *eaten = TRUE;
+        }
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE OnKeyUp(ITfContext* context, WPARAM key, LPARAM lparam, BOOL* eaten) override {
-        return OnTestKeyUp(context, key, lparam, eaten);
+    HRESULT STDMETHODCALLTYPE OnKeyUp(ITfContext* context, WPARAM vk, LPARAM, BOOL* eaten) override {
+        if (!eaten) return E_POINTER;
+        *eaten = FALSE;
+        if (!shift_tap_armed_ || (vk != VK_SHIFT && vk != VK_LSHIFT && vk != VK_RSHIFT)) return S_OK;
+        shift_tap_armed_ = false;
+        if (!session_ || !context || input_disabled(context) || read_setting(L"ShiftToggleOff") != 0)
+            return S_OK;
+        try {
+            BOOL accepted = FALSE;
+            const Key toggle_key{LEXORA_TOGGLE, 0};
+            auto hr = request(context, client_, TF_ES_SYNC | TF_ES_READWRITE,
+                              [&](TfEditCookie ec) { return edit_key(context, ec, vk, toggle_key, &accepted); });
+            if (SUCCEEDED(hr)) *eaten = accepted;
+        } catch (...) {
+            cancel_focus();
+        }
+        return S_OK;
     }
     HRESULT STDMETHODCALLTYPE OnPreservedKey(ITfContext*, REFGUID, BOOL* eaten) override {
         if (!eaten) return E_POINTER;
@@ -379,15 +410,18 @@ public:
     HRESULT STDMETHODCALLTYPE OnInitDocumentMgr(ITfDocumentMgr*) override { return S_OK; }
     HRESULT STDMETHODCALLTYPE OnUninitDocumentMgr(ITfDocumentMgr*) override { return S_OK; }
     HRESULT STDMETHODCALLTYPE OnSetFocus(ITfDocumentMgr* focus, ITfDocumentMgr*) override {
-        confirm_pending_learn();
         cancel_focus();
         probe_focus_scope(focus);
         // Pick up a taskbar theme change the next time focus moves.
         if (langbar_) langbar_->refresh();
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE OnPushContext(ITfContext*) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE OnPushContext(ITfContext*) override {
+        discard_pending_learn();
+        return S_OK;
+    }
     HRESULT STDMETHODCALLTYPE OnPopContext(ITfContext* context) override {
+        if (pending_context_.Get() == context) discard_pending_learn();
         if (context_.Get() == context) cancel_focus();
         return S_OK;
     }
@@ -486,8 +520,70 @@ private:
         popup_.hide();
     }
 
+    void load_bundled_model_if_present() noexcept {
+        if (!session_ || !api_.lexora_load_model || install_dir_.empty()) return;
+        try {
+            const std::wstring sha_path = install_dir_ + L"models\\lexora-context-lm.sha256";
+            const std::wstring model_path = install_dir_ + L"models\\lexora-context-lm.lxmd";
+            HANDLE fh = CreateFileW(sha_path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (fh == INVALID_HANDLE_VALUE) return;
+            char buf[128]{};
+            DWORD read_bytes = 0;
+            const BOOL ok = ReadFile(fh, buf, sizeof(buf) - 1, &read_bytes, nullptr);
+            CloseHandle(fh);
+            if (!ok || read_bytes < 64) return;
+            std::string sha;
+            for (DWORD i = 0; i < read_bytes && sha.size() < 64; ++i) {
+                const char ch = buf[i];
+                if ((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')) {
+                    sha.push_back(ch);
+                } else if (!sha.empty()) {
+                    break;
+                }
+            }
+            if (sha.size() != 64) return;
+            const std::string mp_utf8 = to_utf8(model_path);
+            if (mp_utf8.empty()) return;
+            // Mandatory 64-hex SHA-256 verification; failure leaves native Rime unaffected.
+            api_.lexora_load_model(
+                session_,
+                reinterpret_cast<const uint8_t*>(mp_utf8.data()),
+                static_cast<uint32_t>(mp_utf8.size()),
+                reinterpret_cast<const uint8_t*>(sha.data()),
+                static_cast<uint32_t>(sha.size()));
+        } catch (...) {}
+    }
+
+    void sync_algorithm_options() noexcept {
+        if (!session_) return;
+        const uint32_t intel = read_setting(L"IntelligenceOff") == 0 ? 1u : 0u;
+        const uint32_t fuzzy = read_setting(L"FuzzyPinyin") != 0 ? 1u : 0u;
+        const uint32_t trad = read_setting(L"Traditional") != 0 ? 1u : 0u;
+        const uint32_t nextw = read_setting(L"NextWordOff") == 0 ? 1u : 0u;
+        const uint32_t neural = read_setting(L"NeuralModelOff") == 0 ? 1u : 0u;
+        const DWORD sp = read_setting(L"Shuangpin");
+        api_.lexora_option(session_, LEXORA_INTELLIGENCE, intel);
+        api_.lexora_option(session_, LEXORA_FUZZY_PINYIN, fuzzy);
+        api_.lexora_option(session_, LEXORA_TRADITIONAL, trad);
+        api_.lexora_option(session_, LEXORA_NEXT_WORD, nextw);
+        api_.lexora_option(session_, LEXORA_NEURAL_MODEL, neural);
+        if (sp != shuangpin_scheme_) {
+            shuangpin_scheme_ = sp;
+            api_.lexora_option(session_, LEXORA_SHUANGPIN_XIAOHE, sp == 1 ? 1u : 0u);
+            api_.lexora_option(session_, LEXORA_SHUANGPIN_MS, sp == 2 ? 1u : 0u);
+        }
+    }
+
     void cancel_focus() noexcept {
-        if (session_) api_.lexora_reset(session_);
+        shift_tap_armed_ = false;
+        discard_pending_learn();
+        if (session_) {
+            api_.lexora_reset(session_);
+            // Always clear volatile short-term context on focus/application switch so
+            // App A text can never leak into App B or into a password field.
+            if (api_.lexora_set_context) api_.lexora_set_context(session_, nullptr, 0);
+        }
         scope_ = LEXORA_UNKNOWN;
         in_password_ = false;
         hint_.hide();
@@ -505,6 +601,7 @@ private:
     }
 
     void clear_here(TfEditCookie ec) {
+        discard_pending_learn();
         unadvise_layout();
         hide();
         auto composition = std::move(composition_);
@@ -513,7 +610,9 @@ private:
     }
 
     void discard_pending_learn() noexcept {
-        pending_learn_ = {};
+        pending_learn_.discard();
+        pending_context_.Reset();
+        pending_range_.Reset();
     }
 
     void seed_session_entry(const std::wstring& code, const std::wstring& word, uint32_t delta) noexcept {
@@ -539,73 +638,55 @@ private:
         } catch (...) {}
     }
 
-    void queue_pending_learn(const std::wstring& code, const std::wstring& word) noexcept {
-        if (!lexora_learning::is_learnable_word(word)) return;
+    void queue_pending_learn(ITfContext* context, TfEditCookie ec,
+                             const std::wstring& code, const std::wstring& word) {
+        discard_pending_learn();
+        if (!composition_ || !lexora_learning::is_learnable_word(word)) return;
+        ComPtr<ITfRange> range;
+        if (FAILED(composition_->GetRange(&range)) ||
+            FAILED(range->SetGravity(ec, TF_GRAVITY_FORWARD, TF_GRAVITY_BACKWARD))) return;
         const std::wstring norm_word = lexora_learning::normalize_word(word);
         const std::wstring norm_code =
             lexora_learning::is_learnable_english(norm_word) ? norm_word : lexora_learning::compact_code(code);
         if (norm_code.empty()) return;
-        pending_learn_.active = true;
-        pending_learn_.code = norm_code;
-        pending_learn_.word = norm_word;
-        pending_learn_.extra_spaces = 0;
-        pending_learn_.cursor_moved = false;
-        pending_learn_.selected_all = false;
+        pending_learn_.stage(norm_code, norm_word);
+        pending_context_ = context;
+        pending_range_ = std::move(range);
     }
 
-    void confirm_pending_learn() noexcept {
-        if (!pending_learn_.active) return;
-        auto item = std::move(pending_learn_);
-        pending_learn_ = {};
-        if (item.selected_all) return;
-        if (read_setting(L"Learning") == 0 || read_setting(L"Private") != 0) return;
-        if (read_setting(L"ClearGeneration") != clear_generation_) return;
-        try {
-            seed_session_entry(item.code, item.word, 1);
-            lexora_learning::record_word(item.code, item.word);
-        } catch (...) {}
-    }
-
-    // Watches keystrokes right after a commit: if the user immediately deletes or
-    // undoes the word (Backspace, Delete, Ctrl+Z, Ctrl+X, or Ctrl+A + overwrite),
-    // discard it so typos and wrong picks are never learned.
-    void observe_post_commit_key(WPARAM vk) noexcept {
-        if (!pending_learn_.active || is_modifier_key(vk)) return;
-        const bool ctrl = GetKeyState(VK_CONTROL) < 0;
-        const bool alt = GetKeyState(VK_MENU) < 0;
-        if (pending_learn_.selected_all) {
-            discard_pending_learn();
-            return;
-        }
-        if (vk == VK_BACK) {
-            if (pending_learn_.extra_spaces > 0 && !pending_learn_.cursor_moved) {
-                --pending_learn_.extra_spaces;
-            } else {
-                discard_pending_learn();
-            }
-            return;
-        }
-        if (vk == VK_DELETE || (ctrl && (vk == 'Z' || vk == 'X'))) {
-            discard_pending_learn();
-            return;
-        }
-        if (ctrl && vk == 'A') {
-            pending_learn_.selected_all = true;
-            return;
-        }
-        if (vk == VK_LEFT || vk == VK_HOME) {
-            pending_learn_.cursor_moved = true;
-            return;
-        }
-        if (vk == VK_SPACE && !ctrl && !alt) {
-            if (pending_learn_.extra_spaces < 1 && !pending_learn_.cursor_moved) {
-                ++pending_learn_.extra_spaces;
-            } else {
-                confirm_pending_learn();
-            }
-            return;
-        }
-        confirm_pending_learn();
+    // Called only in a real editing callback starting the next composition.
+    // OnTestKeyDown is a repeatable probe and must never confirm learning.
+    void confirm_pending_learn(ITfContext* context, TfEditCookie ec) {
+        if (!pending_learn_.active()) return;
+        auto pending = std::move(pending_learn_);
+        auto previous_context = std::move(pending_context_);
+        auto range = std::move(pending_range_);
+        discard_pending_learn();
+        if (!range || previous_context.Get() != context || scope_ != LEXORA_TEXT_FIELD || private_) return;
+        if (read_setting(L"Learning") == 0 || read_setting(L"Private") != 0 ||
+            read_setting(L"ClearGeneration") != clear_generation_) return;
+        auto caret = selection(context, ec);
+        BOOL collapsed = FALSE;
+        LONG order = 0;
+        if (!caret || FAILED(caret->IsEmpty(ec, &collapsed)) || !collapsed ||
+            FAILED(range->CompareEnd(ec, caret.Get(), TF_ANCHOR_START, &order)) || order > 0) return;
+        // Read at most this tentative word plus one character, and at most two
+        // boundary characters. Never fetch surrounding sentences or input history.
+        wchar_t observed[25]{};
+        ULONG length = 0;
+        if (FAILED(range->GetText(ec, 0, observed, 25, &length))) return;
+        ComPtr<ITfRange> suffix;
+        if (FAILED(range->Clone(&suffix)) || FAILED(suffix->Collapse(ec, TF_ANCHOR_END)) ||
+            FAILED(suffix->ShiftEndToRange(ec, caret.Get(), TF_ANCHOR_START))) return;
+        wchar_t boundary[2]{};
+        ULONG boundary_length = 0;
+        if (FAILED(suffix->GetText(ec, 0, boundary, 2, &boundary_length))) return;
+        auto item = pending.confirm(std::wstring_view(observed, length),
+                                    std::wstring_view(boundary, boundary_length));
+        if (!item) return;
+        // Persistence failure must not create a session-only success.
+        if (lexora_learning::record_word(item->code, item->text, clear_generation_))
+            seed_session_entry(item->code, item->text, 1);
     }
 
     void commit_for_english_punctuation(ITfContext* context, TfEditCookie ec, bool learning) {
@@ -626,18 +707,14 @@ private:
                                 lexora_learning::is_learnable_word(committed);
         const std::wstring learned_code = should_log ? raw_code_ : std::wstring{};
         if (!committed.empty() && SUCCEEDED(replace(context, ec, committed))) {
+            if (should_log && api_.lexora_record_learned)
+                queue_pending_learn(context, ec, learned_code, committed);
             unadvise_layout();
             auto composition = std::move(composition_);
             context_.Reset();
-            if (composition) composition->EndComposition(ec);
+            if (composition && FAILED(composition->EndComposition(ec))) discard_pending_learn();
             hide();
-            if (should_log && api_.lexora_record_learned) {
-                api_.lexora_finish_commit(session_, 0);
-                queue_pending_learn(learned_code, committed);
-            } else {
-                api_.lexora_finish_commit(session_, 1);
-                if (should_log) lexora_learning::record_word(learned_code, committed);
-            }
+            api_.lexora_finish_commit(session_, 0);
         } else {
             api_.lexora_finish_commit(session_, 0);
             api_.lexora_reset(session_);
@@ -653,7 +730,7 @@ private:
         const bool privacy = read_setting(L"Private") != 0;
         const DWORD clear = read_setting(L"ClearGeneration");
         if (field != scope_ || privacy != private_ || clear != clear_generation_) {
-            if (privacy || clear != clear_generation_) discard_pending_learn();
+            discard_pending_learn();
             clear_here(ec);
         }
         if (clear != clear_generation_) {
@@ -664,10 +741,12 @@ private:
         scope_ = field;
         private_ = privacy;
         const bool learning = read_setting(L"Learning") != 0;
-        if (!learning) discard_pending_learn();
+        if (!learning || private_ || scope_ != LEXORA_TEXT_FIELD) discard_pending_learn();
+        if (!composition_ && key.kind == LEXORA_LETTER) confirm_pending_learn(context, ec);
         api_.lexora_set_scope(session_, scope_);
         api_.lexora_option(session_, LEXORA_PRIVATE, private_);
         api_.lexora_option(session_, LEXORA_LEARNING, learning);
+        sync_algorithm_options();
         hydrate_learned_if_needed();
         if (!key.kind || field == LEXORA_SENSITIVE) {
             if (composition_) {
@@ -718,19 +797,15 @@ private:
             const std::wstring learned_code = should_log ? (eng_pick ? text : raw_code_) : std::wstring{};
             const auto hr = text.empty() ? E_FAIL : replace(context, ec, text);
             if (SUCCEEDED(hr)) {
+                if (should_log && api_.lexora_record_learned)
+                    queue_pending_learn(context, ec, learned_code, text);
                 unadvise_layout();
                 auto composition = std::move(composition_);
                 context_.Reset();
-                if (composition) composition->EndComposition(ec);
+                if (composition && FAILED(composition->EndComposition(ec))) discard_pending_learn();
                 hide();
-                if (should_log && api_.lexora_record_learned) {
-                    // Defer learning until post-commit keys confirm the user didn't delete it.
-                    api_.lexora_finish_commit(session_, 0);
-                    queue_pending_learn(learned_code, text);
-                } else {
-                    api_.lexora_finish_commit(session_, 1);
-                    if (should_log) lexora_learning::record_word(learned_code, text);
-                }
+                // The tentative TSF range is confirmed on the next real composition.
+                api_.lexora_finish_commit(session_, 0);
                 *eaten = TRUE;
             } else {
                 api_.lexora_finish_commit(session_, 0);
@@ -928,21 +1003,17 @@ private:
     uint64_t session_ = 0;
     uint32_t scope_ = LEXORA_UNKNOWN;
     bool keys_advised_ = false;
-    struct PendingLearn {
-        bool active = false;
-        std::wstring code;
-        std::wstring word;
-        int extra_spaces = 0;
-        bool cursor_moved = false;
-        bool selected_all = false;
-    };
-
     bool private_ = false;
     bool in_password_ = false;
     bool segment_selected_ = false;
     bool hydrated_ = false;
+    bool shift_tap_armed_ = false;
+    DWORD shuangpin_scheme_ = 0;
+    std::wstring install_dir_;
     std::wstring raw_code_;
-    PendingLearn pending_learn_;
+    lexora_learning::PendingLearning pending_learn_;
+    ComPtr<ITfContext> pending_context_;
+    ComPtr<ITfRange> pending_range_;
     DWORD clear_generation_ = 0;
 };
 }  // namespace

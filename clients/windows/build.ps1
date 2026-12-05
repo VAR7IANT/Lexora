@@ -1,8 +1,20 @@
 param(
     [Parameter(Mandatory)] [string] $BuildRoot,
+    [string] $ModelPath = '',
+    [string] $ManifestPath = '',
+    [switch] $UseInstalledCargo,
     [switch] $Smoke
 )
 $ErrorActionPreference = 'Stop'
+
+function Resolve-Tool([string[]] $Candidates, [string] $Name) {
+    foreach ($c in $Candidates) {
+        if ($c -and (Test-Path -LiteralPath $c -PathType Leaf)) { return $c }
+    }
+    $cmd = Get-Command $Name -ErrorAction SilentlyContinue
+    if ($cmd) { return $cmd.Source }
+    throw "Required tool not found: $Name"
+}
 
 function Exec([string] $Program, [string[]] $Arguments) {
     & $Program @Arguments
@@ -22,12 +34,21 @@ $null = New-Item -ItemType Directory -Path $BuildRoot
 $Payload = "$BuildRoot\payload"
 $Release = "$BuildRoot\release"
 $Data = "$Payload\rime"
+$ModelsDir = "$Payload\models"
 $Source = "$BuildRoot\source"
 $Vendor = "$BuildRoot\vendor"
 $Receipts = "$Payload\licenses"
 $Work = "$BuildRoot\rime-work"
-$null = New-Item -ItemType Directory -Path $Payload,$Release,$Data,$Source,$Vendor,$Receipts,$Work
+$null = New-Item -ItemType Directory -Path $Payload,$Release,$Data,$ModelsDir,$Source,$Vendor,$Receipts,$Work
 $Pins = Get-Content -Raw "$Repo\dictionaries\rime\sources.json" | ConvertFrom-Json
+
+$SevenZip = Resolve-Tool @("${env:ProgramFiles}\7-Zip\7z.exe", 'D:\7-Zip\7z.exe', "${env:ProgramFiles(x86)}\7-Zip\7z.exe") '7z.exe'
+$Iscc = Resolve-Tool @(
+    "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+    "${env:ProgramFiles(x86)}\Inno Setup 7\ISCC.exe",
+    "${env:LOCALAPPDATA}\Programs\Inno Setup 7\ISCC.exe",
+    "${env:LOCALAPPDATA}\Programs\Inno Setup 6\ISCC.exe"
+) 'ISCC.exe'
 
 Download $Pins.windows "$Vendor\rime.7z"
 Download $Pins.windowsDeps "$Vendor\rime-deps.7z"
@@ -35,8 +56,8 @@ Download $Pins.openccLicense "$Receipts\OpenCC.txt"
 Download $Pins.luna "$Vendor\luna.tar.gz"
 Download $Pins.essay "$Vendor\essay.tar.gz"
 Download $Pins.rimeLicense "$Receipts\librime.txt"
-Exec "${env:ProgramFiles}\7-Zip\7z.exe" @('x', '-y', "-o$Vendor", "$Vendor\rime.7z")
-Exec "${env:ProgramFiles}\7-Zip\7z.exe" @('x', '-y', "-o$Vendor\deps", "$Vendor\rime-deps.7z",
+Exec $SevenZip @('x', '-y', "-o$Vendor", "$Vendor\rime.7z")
+Exec $SevenZip @('x', '-y', "-o$Vendor\deps", "$Vendor\rime-deps.7z",
     'share/opencc/t2s.json', 'share/opencc/TSCharacters.ocd2', 'share/opencc/TSPhrases.ocd2')
 $null = New-Item -ItemType Directory "$Data\opencc"
 Copy-Item "$Vendor\deps\share\opencc\*" "$Data\opencc"
@@ -78,12 +99,47 @@ $env:LEXORA_RIME_INCLUDE = "$Vendor\dist\include"
 $env:LEXORA_RIME_LIB = "$Vendor\dist\lib"
 $env:CARGO_TARGET_DIR = "$BuildRoot\target"
 $env:RUSTFLAGS = '-D warnings -C target-feature=+crt-static'
-Exec 'rustup' @('toolchain','install','1.89.0','--profile','minimal','--target','x86_64-pc-windows-msvc')
 Push-Location $Repo
 try {
-    Exec 'cargo' @('+1.89.0','build','--target','x86_64-pc-windows-msvc','-p','lexora-desktop','--features','native','--release','--locked')
+    if ($UseInstalledCargo) {
+        Exec 'cargo' @('build','--target','x86_64-pc-windows-msvc','-p','lexora-desktop','--features','native','--release','--locked')
+    } else {
+        Exec 'rustup' @('toolchain','install','1.89.0','--profile','minimal','--target','x86_64-pc-windows-msvc')
+        Exec 'cargo' @('+1.89.0','build','--target','x86_64-pc-windows-msvc','-p','lexora-desktop','--features','native','--release','--locked')
+    }
 } finally { Pop-Location }
 Copy-Item "$env:CARGO_TARGET_DIR\x86_64-pc-windows-msvc\release\lexora_desktop.dll" $Payload
+
+# Bundle verified offline LXMD v1 Context LM + Manifest + SHA-256 + third-party corpus license notice
+if (!$ManifestPath) {
+    $V2Manifest = "$Repo\models\manifests\lexora-context-lm-v2.json"
+    if (Test-Path -LiteralPath $V2Manifest -PathType Leaf) {
+        $ManifestPath = $V2Manifest
+    } else {
+        $ManifestPath = "$Repo\models\manifests\lexora-context-lm-v1.json"
+    }
+}
+if (Test-Path -LiteralPath $ManifestPath -PathType Leaf) {
+    $ManifestObj = Get-Content -Raw $ManifestPath | ConvertFrom-Json
+    $ExpectedSha = $ManifestObj.artifact.sha256.ToLowerInvariant()
+    if (!$ModelPath) {
+        $ModelPath = Join-Path "$Repo\models\weights" $ManifestObj.artifact.filename
+    }
+    if (Test-Path -LiteralPath $ModelPath -PathType Leaf) {
+        $ActualSha = (Get-FileHash -LiteralPath $ModelPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($ActualSha -ne $ExpectedSha) {
+            throw "Bundled model SHA-256 mismatch! expected=$ExpectedSha actual=$ActualSha"
+        }
+        Copy-Item $ModelPath "$ModelsDir\lexora-context-lm.lxmd"
+        [IO.File]::WriteAllText("$ModelsDir\lexora-context-lm.sha256", $ActualSha, [Text.UTF8Encoding]::new($false))
+        Copy-Item $ManifestPath "$ModelsDir\manifest.json"
+        Copy-Item $ManifestPath "$Release\lexora-context-lm-manifest.json"
+        Copy-Item "$Repo\training\datasets\LICENSES.md" "$Receipts\Model-Corpus-Licenses.md"
+    } else {
+        Write-Warning "Model weight not found at $ModelPath; packaging without bundled neural model (native Rime fallback)."
+        [IO.File]::WriteAllText("$ModelsDir\README.txt", "Offline neural model optional; native Rime + traditional algorithms active.`r`n", [Text.UTF8Encoding]::new($false))
+    }
+}
 
 $Cxx = @('/nologo','/std:c++17','/utf-8','/EHsc','/O2','/MT','/W4','/WX','/DUNICODE','/D_UNICODE',
          "/I$Repo\core\desktop\include", "/I$PSScriptRoot\src")
@@ -97,11 +153,14 @@ try {
         '/link','/SUBSYSTEM:WINDOWS',"/OUT:$Payload\LexoraSettings.exe", "$BuildRoot\lexora.res") + $Library)
     Exec 'cl.exe' ($Cxx + @("$PSScriptRoot\tests\probe.cpp",
         '/link',"/OUT:$BuildRoot\LexoraProbe.exe") + $Library)
+    Exec 'cl.exe' ($Cxx + @("$PSScriptRoot\tests\learning_privacy.cpp",
+        '/link',"/OUT:$BuildRoot\LexoraLearningPrivacy.exe") + $Library)
+    Exec "$BuildRoot\LexoraLearningPrivacy.exe" @("$BuildRoot\learning-test-data")
 } finally { Pop-Location }
 Copy-Item "$PSScriptRoot\README.md" $Payload
-Exec "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" @("/DOutputDir=$Release","/DPayloadDir=$Payload","/DIconFile=$PSScriptRoot\res\lexora.ico","$PSScriptRoot\Lexora.iss")
+Exec $Iscc @("/DOutputDir=$Release","/DPayloadDir=$Payload","/DIconFile=$PSScriptRoot\res\lexora.ico","$PSScriptRoot\Lexora.iss")
 
-$Installer = "$Release\Lexora-0.1.0-alpha.2-windows-x64.exe"
+$Installer = "$Release\Lexora-0.1.0-alpha.3-windows-x64.exe"
 if ($Smoke) {
     $Install = "$env:ProgramFiles\Lexora Alpha"
     if (Test-Path -LiteralPath $Install) { throw 'Smoke test requires a fresh runner.' }
@@ -118,12 +177,13 @@ if ($Smoke) {
     }
     Exec "$BuildRoot\LexoraProbe.exe" @('--uninstalled')
     if (Test-Path -LiteralPath "$Install\LexoraTip.dll") { throw 'Tip DLL survived uninstall.' }
-    @('PASS installer', 'PASS TSF registration and COM activation', 'PASS offline ABI composition',
-      'PASS uninstall and COM unregistration', 'PENDING interactive host input and candidate UI') |
-        Set-Content -Encoding utf8NoBOM "$Release\Windows-smoke.txt"
+    $SmokeLines = @('PASS installer', 'PASS TSF registration and COM activation', 'PASS offline ABI composition',
+      'PASS uninstall and COM unregistration', 'PENDING interactive host input and candidate UI') -join "`r`n"
+    [IO.File]::WriteAllText("$Release\Windows-smoke.txt", "$SmokeLines`r`n", [Text.UTF8Encoding]::new($false))
 }
 Copy-Item "$PSScriptRoot\README.md" "$Release\Windows-install.md"
-Get-ChildItem -File $Release | Sort-Object Name | ForEach-Object {
+$SumLines = Get-ChildItem -File $Release | Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | Sort-Object Name | ForEach-Object {
     $Hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
     "$Hash  $($_.Name)"
-} | Set-Content -Encoding utf8NoBOM "$Release\SHA256SUMS.txt"
+}
+[IO.File]::WriteAllText("$Release\SHA256SUMS.txt", (($SumLines -join "`r`n") + "`r`n"), [Text.UTF8Encoding]::new($false))

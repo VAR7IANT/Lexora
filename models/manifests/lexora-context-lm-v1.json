@@ -1,0 +1,101 @@
+{
+  "schema_version": 1,
+  "model_id": "lexora-context-lm-gru-v1",
+  "version": "1.0.0",
+  "status": "recommended-default",
+  "format": "LXMD v1",
+  "architecture": {
+    "type": "gru",
+    "vocab_size": 5500,
+    "hidden_dim": 384,
+    "num_layers": 2,
+    "weight_tied_output": true,
+    "param_count": 3892348,
+    "unigram_entries": 25000,
+    "bigram_entries": 28706
+  },
+  "quantization": {
+    "weights": "per-row symmetric int8 (f32 scale per row)",
+    "activations": "dynamic per-vector int8 (i8 x i8 -> i32)",
+    "mean_rel_l2_error": 0.008669,
+    "test_ppl_fp32": 38.7195,
+    "test_ppl_int8": 38.7925,
+    "quantization_ppl_delta_pct": 0.19
+  },
+  "artifact": {
+    "filename": "phase_e_gru_full_20261205_045710.lxmd",
+    "file_bytes": 4919541,
+    "sha256": "673e7a5422056d9d49b7fddf69024b3ea5b13152ef4ae650070c90c09c6375e3",
+    "distribution_note": "Binary weight file is excluded from Git (.gitignore); distribute via GitHub Release / verified HTTPS mirror with mandatory SHA-256 check."
+  },
+  "training": {
+    "run_id": "phase_e_gru_full_20261205_045710",
+    "git_sha": "9e9fdf2",
+    "seed": 42,
+    "gpu": "Tesla T4 (Google Colab Pro)",
+    "steps": 10000,
+    "batch_size": 512,
+    "seq_len": 64,
+    "tokens_processed": 327680000,
+    "train_seconds": 2547.43,
+    "vram_peak_mb": 2568.4,
+    "compute_units_spent": 0.96,
+    "dataset": {
+      "sources": [
+        {
+          "name": "pleisto/wikipedia-cn-20230720-filtered",
+          "commit_sha": "4cef256a3f426ae1d3f6930c8cd59a32d785d99d",
+          "license": "CC BY-SA 4.0",
+          "docs_loaded": 250000
+        },
+        {
+          "name": "fxsjy/jieba dict.txt",
+          "commit_sha": "67fa2e36e72f69d9134b8a1037b83fbb070b9775",
+          "license": "MIT"
+        }
+      ],
+      "benchmark_holdout_leakage_dropped": 4,
+      "private_user_data": false
+    }
+  },
+  "metrics_windows_x64_release": {
+    "hardware": "Intel Core i7-14700HX, 15.8 GB RAM, Windows 11 10.0.26200, Rust 1.97.1, librime 1.13.1",
+    "alpha_54": {
+      "top1": 0.926,
+      "top5": 0.981,
+      "mrr": 0.954,
+      "cer": 0.034,
+      "warm_p50_ms": 0.753,
+      "warm_p95_ms": 16.505,
+      "peak_ws_mb": 23.36
+    },
+    "comprehensive_315": {
+      "top1": 0.956,
+      "top5": 0.987,
+      "mrr": 0.970,
+      "cer": 0.033,
+      "warm_p50_ms": 0.953,
+      "warm_p95_ms": 16.467,
+      "model_load_ms": 10.51,
+      "peak_ws_mb": 25.50
+    },
+    "homophone_context_57": {
+      "top1": 0.614,
+      "top3": 0.947,
+      "top5": 0.965,
+      "mrr": 0.779,
+      "warm_p50_ms": 5.234,
+      "warm_p95_ms": 7.345,
+      "peak_ws_mb": 23.17
+    },
+    "next_word_20": {
+      "top1": 0.80,
+      "top5": 1.0
+    },
+    "protected_35": {
+      "pass_rate": 1.0
+    },
+    "privacy_password_isolation": "PASS"
+  },
+  "license": "CC BY-SA 4.0 (derived from Wikipedia-CN corpus; code MIT OR Apache-2.0)"
+}

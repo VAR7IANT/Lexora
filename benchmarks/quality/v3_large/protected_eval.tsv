@@ -1,0 +1,501 @@
+# EntityKind	RawInput
+URL	https://cloudflare.com/search?q=rime?id=39
+URL	https://example.org/users/settings?id=22
+IPv4	192.168.98.183
+IPv4	192.168.84.157
+CLI	msbuild
+Model	i7-14700HX-rev8
+Path	C:\Program Files\Lexora\module_46\config.toml
+Model	M3-Max-rev6
+URL	http://github.com/api/v1/sync?id=60
+Model	H100-SXM-rev4
+CLI	python
+IPv4	192.168.58.65
+Email	security19@cloudflare.com
+IPv4	192.168.205.84
+IPv4	192.168.7.14
+CLI	nginx --check --id=52
+IPv6	2001:db8:24::2e
+CLI	grep
+Email	bob49@cloudflare.com
+Path	/var/log/lexora/worker_17/runtime.log
+Model	H100-SXM-rev1
+IPv6	2001:db8:10::1a
+Email	security11@lexora.dev
+URL	https://openai.com/docs/architecture.md?id=37
+Email	neon_bot45@kernel.org
+Code	TransformerPrefixCache_15
+Code	rime_deployer_45
+Code	candidate_origin_28
+IPv4	192.168.86.117
+Version	v4.6.14-alpha.3
+IPv4	192.168.140.7
+Path	/var/log/lexora/worker_29/runtime.log
+URL	https://openai.com/search?q=rime?id=27
+URL	https://lexora.dev/docs/architecture.md?id=31
+Model	L4-24G-rev9
+Path	C:\Program Files\Lexora\module_2\config.toml
+Code	candidate_origin_52
+Path	/var/log/lexora/worker_21/runtime.log
+Code	LexoraPipeline
+Model	H100-SXM-rev6
+CLI	docker
+Email	release23@docs.rs
+Model	Ryzen9-7950X-rev6
+Email	support28@huggingface.co
+CLI	rustc --check --id=48
+CLI	pytest --check --id=10
+Code	LexoraPipeline_49
+Email	bob33@docs.rs
+Model	A100-80G-rev6
+CLI	journalctl
+Email	admin22@example.org
+Path	C:\Program Files\Lexora\module_42\config.toml
+Code	InputContext
+Path	/var/log/lexora/worker_3/runtime.log
+URL	http://github.com/api/v1/sync?id=0
+URL	http://example.org/api/v1/sync?id=72
+Path	/var/log/lexora/worker_37/runtime.log
+Email	security27@openai.com
+Path	/var/log/lexora/worker_39/runtime.log
+Email	alice0@github.com
+IPv6	2001:db8:26::30
+Version	v3.0.8-alpha.1
+IPv4	192.168.70.131
+IPv4	192.168.65.78
+Code	GetProcessMemoryInfo
+IPv6	2001:db8:b::15
+CLI	nginx --check --id=32
+CLI	iptables --check --id=4
+Email	alice16@microsoft.com
+CLI	tar --check --id=36
+Code	argon2id_kdf
+Path	/var/log/lexora/worker_57/runtime.log
+IPv6	2001:db8:2b::35
+IPv4	192.168.93.130
+IPv4	192.168.175.72
+URL	https://huggingface.co/releases/v0.1.0-alpha.3?id=38
+Code	PersonalLearner_42
+Path	/var/log/lexora/worker_1/runtime.log
+CLI	rustc --check --id=28
+Email	neon_bot29@cloudflare.com
+Path	/var/log/lexora/worker_23/runtime.log
+Email	dev.ops26@microsoft.com
+Email	dev.ops2@example.org
+Path	C:\Program Files\Lexora\module_6\config.toml
+URL	http://crates.io/releases/v0.1.0-alpha.3?id=44
+IPv4	192.168.154.33
+IPv6	2001:db8:0::a
+Version	v0.6.10-alpha.3
+CLI	kubectl --check --id=22
+Version	v4.10.14-alpha.3
+Version	v2.6.2-alpha.3
+Path	C:\Program Files\Lexora\module_36\config.toml
+IPv4	192.168.16.241
+Email	release55@kernel.org
+URL	https://crates.io/users/settings?id=34
+Path	/var/log/lexora/worker_7/runtime.log
+IPv6	2001:db8:12::1c
+Code	GetProcessMemoryInfo_35
+Email	dev.ops10@github.com
+Path	C:\Program Files\Lexora\module_24\config.toml
+Path	/var/log/lexora/worker_31/runtime.log
+IPv6	2001:db8:5::f
+Model	H100-SXM-rev9
+IPv4	192.168.44.39
+IPv4	192.168.77.144
+Email	bob1@lexora.dev
+Code	load_model_verified_36
+IPv4	192.168.100.143
+IPv4	192.168.42.79
+Path	/var/log/lexora/worker_47/runtime.log
+IPv6	2001:db8:7::11
+Path	/var/log/lexora/worker_53/runtime.log
+URL	https://microsoft.com/api/v1/sync?id=6
+URL	https://lexora.dev/models/manifest.json?id=11
+IPv4	192.168.233.136
+URL	https://github.com/users/settings?id=70
+Code	compute_file_sha256_38
+CLI	kubectl --check --id=42
+IPv4	192.168.126.235
+Code	load_model_verified
+Email	alice24@crates.io
+URL	https://lexora.dev/models/manifest.json?id=71
+Version	v3.4.8-alpha.1
+IPv4	192.168.128.195
+IPv4	192.168.72.91
+Code	argon2id_kdf_20
+IPv6	2001:db8:13::1d
+URL	https://docs.rs/docs/architecture.md?id=73
+CLI	nginx --check --id=12
+Version	v3.2.18-alpha.3
+Path	/var/log/lexora/worker_11/runtime.log
+URL	https://huggingface.co/api/v1/sync?id=18
+URL	https://openai.com/docs/architecture.md?id=67
+URL	https://huggingface.co/api/v1/sync?id=78
+CLI	rsync
+Email	security43@docs.rs
+Version	v2.8.12-alpha.1
+IPv6	2001:db8:22::2c
+Code	compute_file_sha256
+URL	https://cloudflare.com/docs/architecture.md?id=79
+URL	https://kernel.org/docs/architecture.md?id=55
+Version	v1.10.6-alpha.3
+IPv6	2001:db8:2e::38
+URL	https://kernel.org/models/manifest.json?id=65
+URL	https://cloudflare.com/search?q=rime?id=9
+URL	https://docs.rs/search?q=rime?id=63
+Email	release7@openai.com
+Email	alice40@github.com
+IPv4	192.168.56.105
+Path	C:\Program Files\Lexora\module_28\config.toml
+Email	admin6@microsoft.com
+Version	v1.8.16-alpha.1
+CLI	ffmpeg
+Code	compute_file_sha256_50
+Code	LexoraPipeline_37
+IPv4	192.168.156.247
+CLI	openssl
+IPv6	2001:db8:c::16
+URL	http://crates.io/users/settings?id=64
+URL	https://microsoft.com/users/settings?id=46
+CLI	kubectl --check --id=2
+Email	dev.ops58@huggingface.co
+CLI	tar --check --id=56
+IPv4	192.168.245.202
+Code	PersonalLearner_54
+URL	https://lexora.dev/search?q=rime?id=51
+Path	C:\Program Files\Lexora\module_50\config.toml
+URL	https://kernel.org/search?q=rime?id=15
+Version	v4.4.4-alpha.1
+Path	C:\Program Files\Lexora\module_26\config.toml
+URL	http://crates.io/users/settings?id=4
+Email	alice32@example.org
+Code	TransformerPrefixCache_39
+Path	C:\Program Files\Lexora\module_56\config.toml
+CLI	docker
+Version	v1.6.6-alpha.3
+CLI	curl --check --id=54
+URL	https://cloudflare.com/models/manifest.json?id=29
+Version	v2.10.2-alpha.3
+IPv6	2001:db8:9::13
+IPv4	192.168.217.150
+IPv4	192.168.105.196
+Code	rime_deployer_33
+Model	i7-14700HX-rev4
+IPv6	2001:db8:25::2f
+Code	xchacha20_poly1305_43
+Path	/var/log/lexora/worker_25/runtime.log
+Code	GetProcessMemoryInfo_59
+IPv6	2001:db8:16::20
+Model	L4-24G-rev4
+CLI	powershell --check --id=18
+Path	C:\Program Files\Lexora\module_12\config.toml
+Path	/var/log/lexora/worker_59/runtime.log
+Email	neon_bot5@kernel.org
+Code	ITfKeyEventSink_22
+URL	https://kernel.org/search?q=rime?id=75
+IPv4	192.168.170.19
+URL	http://huggingface.co/releases/v0.1.0-alpha.3?id=8
+Email	support44@crates.io
+IPv4	192.168.63.118
+URL	https://kernel.org/docs/architecture.md?id=25
+Email	support12@example.org
+IPv6	2001:db8:1e::28
+URL	https://cloudflare.com/docs/architecture.md?id=19
+URL	https://lexora.dev/docs/architecture.md?id=61
+IPv6	2001:db8:17::21
+URL	https://docs.rs/search?q=rime?id=33
+Code	argon2id_kdf_32
+CLI	python
+Model	i7-14700HX-rev3
+IPv4	192.168.30.13
+URL	https://microsoft.com/releases/v0.1.0-alpha.3?id=26
+Code	ITfKeyEventSink_58
+Email	bob17@openai.com
+Path	C:\Program Files\Lexora\module_34\config.toml
+IPv6	2001:db8:23::2d
+IPv4	192.168.23.0
+Path	C:\Program Files\Lexora\module_54\config.toml
+CLI	chown --check --id=26
+URL	https://lexora.dev/models/manifest.json?id=41
+IPv4	192.168.147.20
+URL	http://github.com/users/settings?id=40
+IPv4	192.168.79.104
+IPv4	192.168.119.222
+Code	PersonalLearner_18
+URL	https://docs.rs/models/manifest.json?id=53
+URL	https://lexora.dev/docs/architecture.md?id=1
+IPv4	192.168.149.234
+CLI	openssl
+Email	admin54@crates.io
+Path	/var/log/lexora/worker_13/runtime.log
+IPv4	192.168.49.92
+Path	C:\Program Files\Lexora\module_0\config.toml
+IPv6	2001:db8:d::17
+IPv4	192.168.0.1
+Version	v2.0.12-alpha.1
+Version	v4.2.14-alpha.3
+CLI	powershell --check --id=38
+Email	alice8@huggingface.co
+Email	release47@openai.com
+Email	admin46@microsoft.com
+URL	https://openai.com/search?q=rime?id=57
+Code	GetProcessMemoryInfo_23
+CLI	journalctl
+URL	https://example.org/releases/v0.1.0-alpha.3?id=62
+Model	i7-14700HX-rev2
+IPv6	2001:db8:28::32
+URL	https://kernel.org/search?q=rime?id=45
+Version	v0.10.10-alpha.3
+Path	/var/log/lexora/worker_41/runtime.log
+Email	security51@lexora.dev
+CLI	cargo
+IPv4	192.168.177.32
+CLI	powershell --check --id=58
+CLI	chmod
+IPv6	2001:db8:27::31
+Email	admin14@crates.io
+IPv6	2001:db8:2a::34
+CLI	openssl
+URL	http://microsoft.com/releases/v0.1.0-alpha.3?id=56
+URL	http://huggingface.co/api/v1/sync?id=48
+Model	Ryzen9-7950X-rev1
+URL	https://openai.com/models/manifest.json?id=47
+Email	security59@cloudflare.com
+Version	v0.0.0-alpha.1
+Model	i7-14700HX-rev7
+IPv6	2001:db8:a::14
+Model	M3-Max-rev2
+Path	C:\Program Files\Lexora\module_52\config.toml
+CLI	rsync
+Code	GetProcessMemoryInfo_47
+Code	rime_deployer_57
+CLI	rustc --check --id=8
+IPv6	2001:db8:31::3b
+CLI	systemctl --check --id=0
+Model	A100-80G-rev3
+Model	L4-24G-rev3
+URL	https://github.com/releases/v0.1.0-alpha.3?id=50
+URL	https://docs.rs/docs/architecture.md?id=13
+IPv6	2001:db8:19::23
+IPv4	192.168.51.52
+IPv6	2001:db8:20::2a
+Path	C:\Program Files\Lexora\module_16\config.toml
+IPv6	2001:db8:1::b
+Email	bob41@lexora.dev
+Code	compute_file_sha256_14
+Path	/var/log/lexora/worker_27/runtime.log
+Code	InputContext_17
+Path	C:\Program Files\Lexora\module_20\config.toml
+Path	/var/log/lexora/worker_35/runtime.log
+CLI	curl --check --id=34
+Email	alice56@microsoft.com
+Code	rime_deployer_21
+Model	A100-80G-rev7
+Email	security35@kernel.org
+Path	C:\Program Files\Lexora\module_38\config.toml
+Version	v4.0.4-alpha.1
+Version	v1.2.6-alpha.3
+IPv4	192.168.37.26
+Code	xchacha20_poly1305
+CLI	grep
+IPv4	192.168.168.59
+IPv6	2001:db8:15::1f
+CLI	iptables --check --id=44
+Email	alice48@huggingface.co
+URL	https://microsoft.com/api/v1/sync?id=66
+URL	https://cloudflare.com/search?q=rime?id=69
+IPv4	192.168.196.111
+Email	admin30@github.com
+Version	v0.4.0-alpha.1
+IPv4	192.168.184.45
+Model	L4-24G-rev8
+Version	v2.4.12-alpha.1
+Email	release31@lexora.dev
+Path	/var/log/lexora/worker_19/runtime.log
+IPv4	192.168.231.176
+IPv6	2001:db8:1a::24
+Code	LexoraPipeline_13
+Code	ITfKeyEventSink_34
+IPv4	192.168.161.46
+Model	A100-80G-rev2
+Code	TransformerPrefixCache
+Email	release39@cloudflare.com
+URL	http://microsoft.com/users/settings?id=16
+Code	load_model_verified_48
+Path	/var/log/lexora/worker_15/runtime.log
+CLI	chown --check --id=6
+Model	RTX4090-rev8
+CLI	pytest --check --id=50
+URL	https://github.com/users/settings?id=10
+Path	C:\Program Files\Lexora\module_48\config.toml
+URL	https://kernel.org/models/manifest.json?id=5
+IPv4	192.168.212.97
+Model	RTX4090-rev5
+CLI	chmod
+Model	RTX4090-rev4
+Code	PersonalLearner
+Email	support20@github.com
+IPv6	2001:db8:8::12
+URL	http://microsoft.com/users/settings?id=76
+Path	C:\Program Files\Lexora\module_18\config.toml
+Code	PersonalLearner_30
+Version	v1.0.16-alpha.1
+URL	http://example.org/api/v1/sync?id=12
+URL	http://huggingface.co/users/settings?id=28
+Version	v3.10.18-alpha.3
+URL	https://lexora.dev/search?q=rime?id=21
+IPv6	2001:db8:29::33
+Path	C:\Program Files\Lexora\module_32\config.toml
+Version	v0.2.10-alpha.3
+IPv6	2001:db8:f::19
+Email	admin38@huggingface.co
+URL	https://cloudflare.com/models/manifest.json?id=59
+URL	http://crates.io/api/v1/sync?id=24
+IPv4	192.168.114.169
+Email	dev.ops18@huggingface.co
+URL	https://cloudflare.com/docs/architecture.md?id=49
+Path	/var/log/lexora/worker_45/runtime.log
+IPv6	2001:db8:11::1b
+Path	/var/log/lexora/worker_9/runtime.log
+IPv4	192.168.21.40
+CLI	msbuild
+IPv6	2001:db8:6::10
+Email	security3@docs.rs
+URL	https://docs.rs/models/manifest.json?id=23
+IPv6	2001:db8:2::c
+Version	v3.6.18-alpha.3
+Code	xchacha20_poly1305_19
+Code	InputContext_29
+IPv6	2001:db8:2c::36
+CLI	chown --check --id=46
+Email	neon_bot37@openai.com
+Email	bob9@cloudflare.com
+Code	xchacha20_poly1305_31
+IPv4	192.168.224.163
+Code	xchacha20_poly1305_55
+CLI	curl --check --id=14
+Code	ITfKeyEventSink_46
+Email	dev.ops34@crates.io
+URL	http://microsoft.com/api/v1/sync?id=36
+IPv4	192.168.191.58
+Code	candidate_origin_40
+CLI	msbuild
+URL	https://huggingface.co/users/settings?id=58
+Model	M3-Max-rev1
+Email	support36@microsoft.com
+Code	load_model_verified_12
+URL	https://crates.io/releases/v0.1.0-alpha.3?id=14
+IPv4	192.168.107.156
+Code	InputContext_41
+Email	neon_bot53@docs.rs
+URL	http://example.org/releases/v0.1.0-alpha.3?id=32
+Path	/var/log/lexora/worker_43/runtime.log
+IPv4	192.168.219.110
+URL	https://kernel.org/models/manifest.json?id=35
+Email	bob57@openai.com
+Code	candidate_origin
+CLI	rsync
+URL	http://example.org/users/settings?id=52
+CLI	pytest --check --id=30
+Path	C:\Program Files\Lexora\module_30\config.toml
+CLI	cargo
+IPv6	2001:db8:21::2b
+URL	https://docs.rs/docs/architecture.md?id=43
+URL	https://example.org/releases/v0.1.0-alpha.3?id=2
+Email	neon_bot13@docs.rs
+IPv6	2001:db8:2d::37
+URL	http://github.com/releases/v0.1.0-alpha.3?id=20
+Path	/var/log/lexora/worker_49/runtime.log
+IPv4	192.168.112.209
+IPv4	192.168.135.208
+Email	release15@kernel.org
+Version	v2.2.2-alpha.3
+IPv4	192.168.121.182
+URL	https://openai.com/models/manifest.json?id=17
+Email	support4@crates.io
+Code	InputContext_53
+IPv4	192.168.9.228
+IPv4	192.168.238.189
+Code	candidate_origin_16
+Path	C:\Program Files\Lexora\module_44\config.toml
+CLI	ffmpeg
+Path	C:\Program Files\Lexora\module_14\config.toml
+Email	bob25@kernel.org
+IPv4	192.168.163.6
+Code	rime_deployer
+Path	C:\Program Files\Lexora\module_10\config.toml
+Email	neon_bot21@lexora.dev
+IPv4	192.168.189.98
+URL	http://huggingface.co/releases/v0.1.0-alpha.3?id=68
+IPv6	2001:db8:2f::39
+Email	support52@example.org
+IPv6	2001:db8:14::1e
+Code	argon2id_kdf_44
+Path	C:\Program Files\Lexora\module_8\config.toml
+IPv6	2001:db8:1f::29
+IPv4	192.168.2.215
+Version	v1.4.16-alpha.1
+Code	ITfKeyEventSink
+Model	RTX4090-rev9
+CLI	grep
+Code	TransformerPrefixCache_51
+CLI	journalctl
+Code	TransformerPrefixCache_27
+Model	Ryzen9-7950X-rev5
+Path	C:\Program Files\Lexora\module_22\config.toml
+URL	https://crates.io/api/v1/sync?id=54
+URL	https://openai.com/models/manifest.json?id=77
+IPv4	192.168.14.27
+IPv4	192.168.35.66
+URL	https://github.com/api/v1/sync?id=30
+Path	C:\Program Files\Lexora\module_40\config.toml
+URL	https://example.org/api/v1/sync?id=42
+CLI	systemctl --check --id=40
+Path	/var/log/lexora/worker_5/runtime.log
+Path	/var/log/lexora/worker_51/runtime.log
+IPv6	2001:db8:18::22
+IPv6	2001:db8:30::3a
+CLI	python
+IPv4	192.168.203.124
+CLI	tar --check --id=16
+Version	v3.8.8-alpha.1
+IPv6	2001:db8:1c::26
+IPv4	192.168.133.248
+CLI	systemctl --check --id=20
+IPv4	192.168.28.53
+CLI	ffmpeg
+CLI	iptables --check --id=24
+Path	C:\Program Files\Lexora\module_58\config.toml
+CLI	cargo
+IPv6	2001:db8:3::d
+Version	v0.8.0-alpha.1
+Model	Ryzen9-7950X-rev2
+IPv4	192.168.91.170
+Path	/var/log/lexora/worker_55/runtime.log
+Version	v4.8.4-alpha.1
+Email	dev.ops42@example.org
+Code	compute_file_sha256_26
+IPv6	2001:db8:1b::25
+Email	dev.ops50@github.com
+URL	https://openai.com/docs/architecture.md?id=7
+IPv4	192.168.210.137
+URL	https://docs.rs/search?q=rime?id=3
+IPv6	2001:db8:1d::27
+URL	https://crates.io/releases/v0.1.0-alpha.3?id=74
+IPv6	2001:db8:4::e
+IPv4	192.168.182.85
+CLI	docker
+IPv4	192.168.142.221
+Code	LexoraPipeline_25
+Model	M3-Max-rev7
+IPv6	2001:db8:e::18
+Path	/var/log/lexora/worker_33/runtime.log
+Model	H100-SXM-rev5
+Code	argon2id_kdf_56
+IPv4	192.168.226.123
+IPv4	192.168.198.71
+Path	C:\Program Files\Lexora\module_4\config.toml
+CLI	chmod
+Code	load_model_verified_24

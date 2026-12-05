@@ -1,0 +1,24 @@
+[package]
+name = "lexora-intelligence"
+description = "Offline intelligent input algorithms, candidate generation, reranking, and fixed-operator neural inference for Lexora"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+lexora-dictionary = { workspace = true }
+lexora-engine = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+unicode-normalization = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

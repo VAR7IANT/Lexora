@@ -12,11 +12,12 @@ publish.workspace = true
 crate-type = ["rlib", "cdylib"]
 
 [features]
-native = ["dep:lexora-dictionary", "dep:lexora-engine", "dep:lexora-rime", "lexora-rime/native"]
+native = ["dep:lexora-dictionary", "dep:lexora-engine", "dep:lexora-intelligence", "dep:lexora-rime", "lexora-rime/native"]
 
 [dependencies]
 lexora-dictionary = { workspace = true, optional = true }
 lexora-engine = { workspace = true, optional = true }
+lexora-intelligence = { workspace = true, optional = true }
 lexora-rime = { path = "../rime", optional = true }
 
 [dev-dependencies]
@@ -27,4 +28,16 @@ workspace = true
 
 [[example]]
 name = "alpha_quality"
+required-features = ["native"]
+
+[[example]]
+name = "quality_bench"
+required-features = ["native"]
+
+[[example]]
+name = "suite_eval"
+required-features = ["native"]
+
+[[example]]
+name = "v3_eval"
 required-features = ["native"]

@@ -6,7 +6,7 @@
 ┌──────────────── 平台原生前端（薄壳，不含业务逻辑）────────────────┐
 │ Windows TSF │ macOS IMK │ iOS Keyboard Ext │ Android IMS │ Fcitx5 │
 └──────┬──────────────────────────────────────────────────────────────┘
-       │ C ABI（core/ffi，lexora.h）
+       │ C ABI（core/desktop，include/lexora.h）
 ┌──────▼──────────── Rust 共享核心（无网络依赖）─────────────────────┐
 │ engine   引擎抽象层：Engine trait，librime 后端 / 内置 Lite 后端    │
 │ pinyin   拼音切分、简拼、双拼（含自定义方案）、模糊音、纠错         │
@@ -114,3 +114,7 @@ pub trait Engine: Send {
 ## 6. 架构决策记录
 
 见 [docs/adr/](adr/)。每个关键决策记录背景、决定、替代方案与后果；调整技术选型需要新增 ADR。
+
+### Alpha.2 学习持久化的当前边界
+
+Windows 目前由 TSF 适配器确认有限词条后写入 DPAPI 记录文件，再通过 C ABI 注入离线会话；没有把完整输入历史接入 SQLite 或同步代理。通用 `UserDictionary` / 加密 SQLite / 系统密钥库已存在，但产品接线与 UI 尚未完成。2026-12-05 加固将实际编辑确认与可重复按键探测分离，并在读取/解密/格式失败时禁止覆盖学习文件，见 [审计](../security/audits/2026-12-05-alpha2.md)。

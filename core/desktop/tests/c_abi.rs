@@ -1,10 +1,38 @@
 #![cfg(feature = "native")]
 #![allow(unsafe_code)]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
 use lexora_desktop::*;
+
+fn shared_bundle() -> &'static PathBuf {
+    static BUNDLE: OnceLock<(tempfile::TempDir, PathBuf)> = OnceLock::new();
+    &BUNDLE
+        .get_or_init(|| {
+            let temp = tempfile::tempdir().unwrap();
+            let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../rime/tests/data");
+            let deploy = temp.path().join("deploy");
+            let bundle = temp.path().join("bundle");
+            std::fs::create_dir(&deploy).unwrap();
+            std::fs::create_dir(&bundle).unwrap();
+            let tool =
+                std::env::var_os("LEXORA_RIME_DEPLOYER").unwrap_or_else(|| "rime_deployer".into());
+            let result = Command::new(tool)
+                .arg("--build")
+                .args([&deploy, &fixture, &bundle])
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            (temp, bundle)
+        })
+        .1
+}
 
 fn key(id: u64, kind: u32, value: u32) -> LexoraState {
     let mut state = LexoraState::default();
@@ -43,24 +71,7 @@ fn text(id: u64, field: u32, index: u32) -> String {
 
 #[test]
 fn abi_composes_and_applies_learning_only_after_opt_in_and_insertion() {
-    let temp = tempfile::tempdir().unwrap();
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../rime/tests/data");
-    let deploy = temp.path().join("deploy");
-    let bundle = temp.path().join("bundle");
-    std::fs::create_dir(&deploy).unwrap();
-    std::fs::create_dir(&bundle).unwrap();
-    let tool = std::env::var_os("LEXORA_RIME_DEPLOYER").unwrap_or_else(|| "rime_deployer".into());
-    let result = Command::new(tool)
-        .arg("--build")
-        .args([&deploy, &fixture, &bundle])
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-
+    let bundle = shared_bundle();
     let path = bundle.to_str().unwrap();
     let mut session = 0;
     assert_eq!(lexora_abi_version(), 1);
@@ -128,7 +139,7 @@ fn abi_composes_and_applies_learning_only_after_opt_in_and_insertion() {
     assert_eq!(text(session, 2, 0), usual);
     assert_eq!(lexora_reset(session), 0);
 
-    // Pure English word learning via Enter (e.g., "nodeseek"): learned only when accepted.
+    // Pure English word learning via Enter (e.g., "security"): learned only when accepted.
     type_code(session, "badtypo");
     assert_eq!(key(session, 5, 0).flags & 6, 4);
     assert_eq!(text(session, 3, 0), "badtypo");
@@ -137,26 +148,42 @@ fn abi_composes_and_applies_learning_only_after_opt_in_and_insertion() {
     assert_ne!(text(session, 2, 0), "badtypo");
     assert_eq!(lexora_reset(session), 0);
 
-    type_code(session, "nodeseek");
+    type_code(session, "security");
     assert_eq!(key(session, 5, 0).flags & 6, 4);
-    assert_eq!(text(session, 3, 0), "nodeseek");
+    assert_eq!(text(session, 3, 0), "security");
     assert_eq!(lexora_finish_commit(session, 1), 0);
-    type_code(session, "nodes");
-    assert_eq!(text(session, 2, 0), "nodeseek");
+    type_code(session, "secur");
+    assert_eq!(text(session, 2, 0), "security");
     assert_eq!(lexora_reset(session), 0);
-    type_code(session, "nodseek");
-    assert_eq!(text(session, 2, 0), "nodeseek");
+    type_code(session, "securty");
+    assert_eq!(text(session, 2, 0), "security");
     assert_eq!(lexora_reset(session), 0);
 
     // Privacy mode disables learned English suggestions too.
     assert_eq!(lexora_option(session, 2, 1), 0);
-    type_code(session, "nodes");
-    assert_ne!(text(session, 2, 0), "nodeseek");
+    type_code(session, "secur");
+    assert_ne!(text(session, 2, 0), "security");
     assert_eq!(lexora_option(session, 2, 0), 0);
     assert_eq!(lexora_clear_learning(session), 0);
 
+    // Unrecognized identifiers must not enter learning through hydration either.
+    let untrusted = b"qwertyuiopasdf";
+    assert_ne!(
+        unsafe {
+            lexora_record_learned(
+                session,
+                untrusted.as_ptr(),
+                untrusted.len() as u32,
+                untrusted.as_ptr(),
+                untrusted.len() as u32,
+                1,
+            )
+        },
+        0
+    );
+
     // Explicit hydration via lexora_record_learned.
-    let seed = b"nodeseek";
+    let seed = b"security";
     assert_eq!(
         unsafe {
             lexora_record_learned(
@@ -170,8 +197,8 @@ fn abi_composes_and_applies_learning_only_after_opt_in_and_insertion() {
         },
         0
     );
-    type_code(session, "nodes");
-    assert_eq!(text(session, 2, 0), "nodeseek");
+    type_code(session, "secur");
+    assert_eq!(text(session, 2, 0), "security");
     assert_eq!(lexora_clear_learning(session), 0);
     assert_eq!(lexora_reset(session), 0);
 
@@ -246,4 +273,210 @@ fn abi_composes_and_applies_learning_only_after_opt_in_and_insertion() {
     }
     assert_eq!(lexora_close(session), -2);
     assert!(!bundle.join(".lexora-no-user-data").exists());
+}
+
+#[test]
+fn intelligence_features_toggles_context_and_corrupt_model_fallback() {
+    let temp = tempfile::tempdir().unwrap();
+    let bundle = shared_bundle();
+    let path = bundle.to_str().unwrap();
+    let mut session = 0;
+    assert_eq!(
+        unsafe { lexora_open(path.as_ptr(), path.len() as u32, &mut session) },
+        0
+    );
+    assert_eq!(lexora_set_scope(session, 1), 0);
+
+    // 1. Missing/empty SHA-256 and corrupt / tampered model MUST fail safely and NEVER break input
+    let bad_model = temp.path().join("corrupt.lxmd");
+    std::fs::write(&bad_model, b"NOT_VALID_LXMD_DATA").unwrap();
+    let bad_str = bad_model.to_str().unwrap();
+    // Reject NULL SHA-256 (mandatory integrity verification)
+    assert_eq!(
+        unsafe {
+            lexora_load_model(
+                session,
+                bad_str.as_ptr(),
+                bad_str.len() as u32,
+                std::ptr::null(),
+                0,
+            )
+        },
+        -1
+    );
+    // Reject mismatched 64-hex SHA-256
+    let wrong_sha = "0".repeat(64);
+    assert_ne!(
+        unsafe {
+            lexora_load_model(
+                session,
+                bad_str.as_ptr(),
+                bad_str.len() as u32,
+                wrong_sha.as_ptr(),
+                wrong_sha.len() as u32,
+            )
+        },
+        0
+    );
+    // Valid empty LXMD header with exact SHA-256 succeeds cleanly
+    let mut valid_hdr = vec![0u8; 32];
+    valid_hdr[0..4].copy_from_slice(b"LXMD");
+    valid_hdr[4..8].copy_from_slice(&1u32.to_le_bytes());
+    let ok_model = temp.path().join("valid_hdr.lxmd");
+    std::fs::write(&ok_model, &valid_hdr).unwrap();
+    let ok_sha = lexora_intelligence::model::compute_file_sha256(&ok_model).unwrap();
+    let ok_str = ok_model.to_str().unwrap();
+    assert_eq!(
+        unsafe {
+            lexora_load_model(
+                session,
+                ok_str.as_ptr(),
+                ok_str.len() as u32,
+                ok_sha.as_ptr(),
+                ok_sha.len() as u32,
+            )
+        },
+        0
+    );
+    type_code(session, "nihao");
+    assert_eq!(text(session, 2, 0), "你好");
+    assert_eq!(lexora_reset(session), 0);
+
+    // 2. Mixed EN-ZH composition works offline
+    type_code(session, "aiwangguan");
+    assert_eq!(text(session, 2, 0), "AI 网关");
+    assert_eq!(lexora_reset(session), 0);
+
+    // 3. Jianpin expansion works offline
+    type_code(session, "jntq");
+    assert_eq!(text(session, 2, 0), "今天天气");
+    assert_eq!(lexora_reset(session), 0);
+
+    // 4. Next-word association works in normal field and is blocked in privacy/sensitive mode
+    let ctx = "服务器";
+    assert_eq!(
+        unsafe { lexora_set_context(session, ctx.as_ptr(), ctx.len() as u32) },
+        0
+    );
+    let pred0 = text(session, 4, 0);
+    assert!(
+        !pred0.is_empty(),
+        "expected next-word prediction after 服务器"
+    );
+
+    // Privacy mode MUST drop context and predictions immediately
+    assert_eq!(lexora_option(session, 2, 1), 0);
+    assert_eq!(text(session, 4, 0), "");
+    assert_eq!(lexora_option(session, 2, 0), 0);
+
+    // Sensitive field (password box) MUST block context and predictions
+    assert_eq!(lexora_set_scope(session, 2), 0);
+    assert_eq!(
+        unsafe { lexora_set_context(session, ctx.as_ptr(), ctx.len() as u32) },
+        0
+    );
+    assert_eq!(text(session, 4, 0), "");
+    assert_eq!(lexora_set_scope(session, 1), 0);
+
+    // 5. Traditional Chinese toggle converts regional & one-to-many terms cleanly
+    assert_eq!(lexora_option(session, 5, 1), 0);
+    type_code(session, "fuwuqi");
+    assert_eq!(text(session, 2, 0), "伺服器");
+    assert_eq!(lexora_reset(session), 0);
+    assert_eq!(lexora_option(session, 5, 0), 0);
+
+    // 6. Shuangpin schemes (Xiaohe & Microsoft) decode cleanly into native Rime composition
+    assert_eq!(lexora_option(session, 8, 1), 0); // Xiaohe: ni + hc (hao) = 你好
+    type_code(session, "nihc");
+    assert_eq!(text(session, 2, 0), "你好");
+    assert_eq!(lexora_reset(session), 0);
+    assert_eq!(lexora_option(session, 8, 0), 0);
+
+    assert_eq!(lexora_option(session, 9, 1), 0); // Microsoft: ni + hk (hao) = 你好
+    type_code(session, "nihk");
+    assert_eq!(text(session, 2, 0), "你好");
+    assert_eq!(lexora_reset(session), 0);
+    assert_eq!(lexora_option(session, 9, 0), 0);
+
+    // 7. Master intelligence toggle disables enhancements and falls back to pure native Rime
+    assert_eq!(lexora_option(session, 3, 0), 0);
+    type_code(session, "nihao");
+    assert_eq!(text(session, 2, 0), "你好");
+    assert_eq!(lexora_reset(session), 0);
+    assert_eq!(lexora_option(session, 3, 1), 0);
+
+    assert_eq!(lexora_close(session), 0);
+}
+
+#[test]
+fn long_running_stability_and_isolation_stress_test() {
+    let bundle = shared_bundle();
+    let path = bundle.to_str().unwrap();
+    let mut session = 0;
+    assert_eq!(
+        unsafe { lexora_open(path.as_ptr(), path.len() as u32, &mut session) },
+        0
+    );
+    assert_eq!(lexora_set_scope(session, 1), 0);
+
+    let samples = [
+        "nihao",
+        "zhongguo",
+        "jntq",
+        "aiwangguan",
+        "diannao",
+        "shishi",
+        "chengxuyuan",
+        "gongshi",
+    ];
+    let mut total_keys = 0usize;
+    for cycle in 0..100 {
+        let code = samples[cycle % samples.len()];
+        // Toggle privacy / sensitive scope periodically to verify zero state leak or crash
+        if cycle % 25 == 0 {
+            assert_eq!(lexora_set_scope(session, 2), 0);
+            let mut pw_state = LexoraState::default();
+            for b in b"secret" {
+                assert_eq!(
+                    unsafe { lexora_event(session, 1, u32::from(*b), &mut pw_state) },
+                    0
+                );
+                // Password fields must NEVER intercept or compose user keystrokes
+                assert_eq!(pw_state.flags & 3, 0);
+            }
+            assert_eq!(text(session, 4, 0), "");
+            assert_eq!(lexora_reset(session), 0);
+            assert_eq!(lexora_set_scope(session, 1), 0);
+            total_keys += 6;
+        }
+        if cycle % 20 == 0 {
+            assert_eq!(lexora_option(session, 2, 1), 0);
+            type_code(session, "yinsi");
+            assert_eq!(lexora_reset(session), 0);
+            assert_eq!(lexora_option(session, 2, 0), 0);
+            total_keys += 5;
+        }
+        let ctx = "今天我们要讨论这个";
+        assert_eq!(
+            unsafe { lexora_set_context(session, ctx.as_ptr(), ctx.len() as u32) },
+            0
+        );
+        let mut state = LexoraState::default();
+        for b in code.bytes() {
+            assert_eq!(
+                unsafe { lexora_event(session, 1, u32::from(b), &mut state) },
+                0
+            );
+            total_keys += 1;
+        }
+        // Page forward/back and reset cleanly
+        let _ = unsafe { lexora_event(session, 7, 0, &mut state) };
+        let _ = unsafe { lexora_event(session, 6, 0, &mut state) };
+        assert_eq!(lexora_reset(session), 0);
+    }
+    assert!(total_keys >= 650);
+    // Session remains completely healthy after stress cycles
+    type_code(session, "nihao");
+    assert_eq!(text(session, 2, 0), "你好");
+    assert_eq!(lexora_close(session), 0);
 }
