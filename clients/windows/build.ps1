@@ -97,6 +97,9 @@ try {
         '/link','/SUBSYSTEM:WINDOWS',"/OUT:$Payload\LexoraSettings.exe", "$BuildRoot\lexora.res") + $Library)
     Exec 'cl.exe' ($Cxx + @("$PSScriptRoot\tests\probe.cpp",
         '/link',"/OUT:$BuildRoot\LexoraProbe.exe") + $Library)
+    Exec 'cl.exe' ($Cxx + @("$PSScriptRoot\tests\learning_privacy.cpp",
+        '/link',"/OUT:$BuildRoot\LexoraLearningPrivacy.exe") + $Library)
+    Exec "$BuildRoot\LexoraLearningPrivacy.exe" @("$BuildRoot\learning-test-data")
 } finally { Pop-Location }
 Copy-Item "$PSScriptRoot\README.md" $Payload
 Exec "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" @("/DOutputDir=$Release","/DPayloadDir=$Payload","/DIconFile=$PSScriptRoot\res\lexora.ico","$PSScriptRoot\Lexora.iss")

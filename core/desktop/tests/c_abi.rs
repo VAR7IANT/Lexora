@@ -139,7 +139,7 @@ fn abi_composes_and_applies_learning_only_after_opt_in_and_insertion() {
     assert_eq!(text(session, 2, 0), usual);
     assert_eq!(lexora_reset(session), 0);
 
-    // Pure English word learning via Enter (e.g., "nodeseek"): learned only when accepted.
+    // Pure English word learning via Enter (e.g., "security"): learned only when accepted.
     type_code(session, "badtypo");
     assert_eq!(key(session, 5, 0).flags & 6, 4);
     assert_eq!(text(session, 3, 0), "badtypo");
@@ -148,26 +148,42 @@ fn abi_composes_and_applies_learning_only_after_opt_in_and_insertion() {
     assert_ne!(text(session, 2, 0), "badtypo");
     assert_eq!(lexora_reset(session), 0);
 
-    type_code(session, "nodeseek");
+    type_code(session, "security");
     assert_eq!(key(session, 5, 0).flags & 6, 4);
-    assert_eq!(text(session, 3, 0), "nodeseek");
+    assert_eq!(text(session, 3, 0), "security");
     assert_eq!(lexora_finish_commit(session, 1), 0);
-    type_code(session, "nodes");
-    assert_eq!(text(session, 2, 0), "nodeseek");
+    type_code(session, "secur");
+    assert_eq!(text(session, 2, 0), "security");
     assert_eq!(lexora_reset(session), 0);
-    type_code(session, "nodseek");
-    assert_eq!(text(session, 2, 0), "nodeseek");
+    type_code(session, "securty");
+    assert_eq!(text(session, 2, 0), "security");
     assert_eq!(lexora_reset(session), 0);
 
     // Privacy mode disables learned English suggestions too.
     assert_eq!(lexora_option(session, 2, 1), 0);
-    type_code(session, "nodes");
-    assert_ne!(text(session, 2, 0), "nodeseek");
+    type_code(session, "secur");
+    assert_ne!(text(session, 2, 0), "security");
     assert_eq!(lexora_option(session, 2, 0), 0);
     assert_eq!(lexora_clear_learning(session), 0);
 
+    // Unrecognized identifiers must not enter learning through hydration either.
+    let untrusted = b"qwertyuiopasdf";
+    assert_ne!(
+        unsafe {
+            lexora_record_learned(
+                session,
+                untrusted.as_ptr(),
+                untrusted.len() as u32,
+                untrusted.as_ptr(),
+                untrusted.len() as u32,
+                1,
+            )
+        },
+        0
+    );
+
     // Explicit hydration via lexora_record_learned.
-    let seed = b"nodeseek";
+    let seed = b"security";
     assert_eq!(
         unsafe {
             lexora_record_learned(
@@ -181,8 +197,8 @@ fn abi_composes_and_applies_learning_only_after_opt_in_and_insertion() {
         },
         0
     );
-    type_code(session, "nodes");
-    assert_eq!(text(session, 2, 0), "nodeseek");
+    type_code(session, "secur");
+    assert_eq!(text(session, 2, 0), "security");
     assert_eq!(lexora_clear_learning(session), 0);
     assert_eq!(lexora_reset(session), 0);
 

@@ -93,6 +93,10 @@ import_tables:
 
 先使用 [固定的词库源](../dictionaries/rime/sources.json) 和 `dictionaries/rime/` 的 YAML 方案通过 librime 1.13.1 的 `rime_deployer --build` 生成预编译资源。把 OpenCC 的 `t2s.json`、`TSPhrases.ocd2` 和 `TSCharacters.ocd2` 放在目标资源目录的 `opencc/`。然后运行 `cargo run --release --locked -p lexora-desktop --features native --example alpha_quality -- <预编译资源目录> benchmarks/quality/alpha.tsv`。
 
+## 2026-12-05 Alpha.2 隐私修复验证边界
+
+本轮运行单元/集成、MSVC 编译和 DPAPI 回归，没有采集真实 TSF 按键、长句响应或空闲内存。因此 P95 ≤20ms / ≤50ms 与 ≤80MB 仍是目标，不能由测试通过推导达标。实际编辑确认需要短范围读取和加密写盘，后续应在 Windows 应用场景中专门测量该路径。
+
 ## 2026-12-05 智能输入算法强化评测（Windows x64 Release）
 
 - **测试环境**：Windows 11 Home China (10.0.26200)、Intel Core i7-14700HX (20C/28T)、15.8 GB RAM、Rust 1.97.1 Release (`x86_64-pc-windows-msvc`)、`librime 1.13.1`。
