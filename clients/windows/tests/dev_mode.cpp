@@ -87,6 +87,17 @@ int wmain(int argc, wchar_t** argv) {
             check(on.cx >= off.cx, "developer mode shrank the window");
             check(rc.right <= on.cx && rc.bottom <= on.cy, "version line outside the window");
             check(rc.top >= off.cy - 8, "version line overlaps the candidates");
+            auto diagnostic = on_model;
+            diagnostic.dev_label += L"\nsource=Rime base=1.04 learning=0.02 correction=0.20 final=1.26";
+            diagnostic.dev_label += L"\n学习：已入库";
+            const SIZE details = on_win.measure_preview(dc, diagnostic, 96);
+            const RECT details_rc = on_win.dev_line_rect();
+            check(details.cy > on.cy, "diagnostics did not add bounded footer rows");
+            check(details_rc.right <= details.cx && details_rc.bottom <= details.cy,
+                  "diagnostic footer outside the candidate window");
+            diagnostic.dev_label += L"\n" + std::wstring(2000, L'W');
+            const SIZE bounded = on_win.measure_preview(dc, diagnostic, 96);
+            check(bounded.cx <= (off.cx > 600 ? off.cx : 600), "diagnostic footer width not bounded");
         }
         DeleteDC(dc);
     }

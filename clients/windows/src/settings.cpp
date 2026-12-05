@@ -423,7 +423,7 @@ void build_model(Ui& ui) {
     ui.check_btn = ui.controls.size() - 1;
     add_push(ui, ui.update_row, L"下载并安装", Kind::Push, Action::InstallUpdate, false);
     ui.install_btn = ui.controls.size() - 1;
-    r = add_row(ui, kAbout, RowKind::Setting, L"开发者模式", L"打字时在候选窗底部显示当前版本，方便确认装的是哪一版");
+    r = add_row(ui, kAbout, RowKind::Setting, L"开发者模式", L"在候选窗显示实际构建版本；普通输入框还可查看候选评分与学习状态，不写入诊断日志");
     add_toggle(ui, r, lexora_version::kDevModeSetting);
     add_row(ui, kAbout, RowKind::Setting, L"离线运行", L"输入法核心不含联网代码；仅在手动点击检查更新时访问 GitHub Release");
     add_row(ui, kAbout, RowKind::Setting, L"设置保存位置", L"当前用户注册表 HKCU\\Software\\Lexora\\Alpha");

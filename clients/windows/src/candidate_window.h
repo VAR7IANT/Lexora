@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cwctype>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace lexora_ui {
@@ -22,7 +23,7 @@ struct CandidateModel {
     bool key_hint = true;    // footer "Enter 原样上屏 <raw>" when the first candidate is not the raw text
     DWORD theme = 0;         // 0 = follow system, 1 = light, 2 = dark
     int font_percent = 100;  // 90 = small, 100 = standard, 120 = large
-    std::wstring dev_label;  // developer mode: version line at the bottom; empty = hidden
+    std::wstring dev_label;  // developer mode: version and score diagnostics; empty = hidden
 };
 
 struct Palette {
@@ -414,6 +415,7 @@ private:
         std::wstring hint_text;
         bool show_dev = false;
         RECT dev_rect{};
+        std::vector<std::pair<std::wstring, RECT>> dev_lines;
     };
 
     void release_fonts() noexcept {
@@ -723,16 +725,36 @@ private:
             bottom = row_top + row_h;
         }
 
-        // Developer mode: installed version (and build commit) under everything else.
+        // Keep opt-in diagnostics readable without turning the popup into an
+        // unbounded single row on small monitors or at higher DPI.
         int dev_w = 0;
         if (!model_.dev_label.empty()) {
-            out.show_dev = true;
-            const SIZE dev_sz = measure_text(dc, fonts_.caption, model_.dev_label);
+            constexpr size_t max_lines = 4;
+            constexpr size_t max_chars_per_line = 160;
+            const int max_line_w = scale_px(540, dpi);
             const int dev_top = bottom + scale_px(out.show_hint ? 4 : 6, dpi);
+            int y = dev_top;
             const int dx = pad + pill_px;
-            out.dev_rect = {dx, dev_top, dx + dev_sz.cx, dev_top + dev_sz.cy};
-            dev_w = pill_px + static_cast<int>(dev_sz.cx) + pill_px;
-            bottom = dev_top + static_cast<int>(dev_sz.cy);
+            for (size_t start = 0; start < model_.dev_label.size() &&
+                                   out.dev_lines.size() < max_lines;) {
+                size_t end = model_.dev_label.find(L'\n', start);
+                if (end == std::wstring::npos) end = model_.dev_label.size();
+                auto line = model_.dev_label.substr(start, std::min(end - start, max_chars_per_line));
+                if (!line.empty()) {
+                    const SIZE sz = measure_text(dc, fonts_.caption, line);
+                    const int w = std::min(static_cast<int>(sz.cx), max_line_w);
+                    const int line_bottom = y + static_cast<int>(sz.cy);
+                    out.dev_lines.emplace_back(std::move(line), RECT{dx, y, dx + w, line_bottom});
+                    dev_w = std::max(dev_w, pill_px + w + pill_px);
+                    y = line_bottom + scale_px(2, dpi);
+                }
+                start = end == model_.dev_label.size() ? end : end + 1;
+            }
+            if (!out.dev_lines.empty()) {
+                out.show_dev = true;
+                bottom = out.dev_lines.back().second.bottom;
+                out.dev_rect = {dx, dev_top, dx + dev_w - pill_px * 2, bottom};
+            }
         }
 
         const int content_w = std::max({header_min_w, body_w, hint_w, dev_w, min_w});
@@ -951,9 +973,9 @@ private:
             draw_line_text(mem, fonts_.caption, palette_.muted, layout_.hint_text,
                            offset_rect(layout_.hint_text_rect, ox, oy));
         }
-        if (layout_.show_dev) {
-            draw_line_text(mem, fonts_.caption, palette_.muted, model_.dev_label,
-                           offset_rect(layout_.dev_rect, ox, oy));
+        for (const auto& line : layout_.dev_lines) {
+            draw_line_text(mem, fonts_.caption, palette_.muted, line.first,
+                           offset_rect(line.second, ox, oy), DT_LEFT | DT_END_ELLIPSIS);
         }
         if (saved) RestoreDC(mem, saved);
         (void)card_h;
