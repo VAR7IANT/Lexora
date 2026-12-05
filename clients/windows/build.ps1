@@ -178,11 +178,12 @@ try {
 Copy-Item "$PSScriptRoot\README.md" $Payload
 Exec $Iscc @("/DOutputDir=$Release","/DPayloadDir=$Payload","/DIconFile=$PSScriptRoot\res\lexora.ico","$PSScriptRoot\Lexora.iss")
 
-$Installer = "$Release\Lexora-0.1.0-alpha.7-windows-x64.exe"
+$DesktopVersion = [regex]::Match([IO.File]::ReadAllText("$PSScriptRoot\Lexora.iss"), '(?m)^#define AlphaVersion "([^"]+)"').Groups[1].Value
+$Installer = "$Release\Lexora-$DesktopVersion-windows-x64.exe"
 if ($Smoke) {
     $Install = "$env:ProgramFiles\Lexora Alpha"
     if (Test-Path -LiteralPath $Install) { throw 'Smoke test requires a fresh runner.' }
-    $Setup = Start-Process -FilePath $Installer -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+    $Setup = Start-Process -FilePath $Installer -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -WindowStyle Hidden -Wait -PassThru
     if ($Setup.ExitCode -ne 0) { throw "Installer exited with $($Setup.ExitCode)" }
     try {
         Exec "$BuildRoot\LexoraProbe.exe" @($Install)
@@ -190,7 +191,7 @@ if ($Smoke) {
             throw 'The runtime wrote a user data directory.'
         }
     } finally {
-        $Removal = Start-Process -FilePath "$Install\unins000.exe" -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+        $Removal = Start-Process -FilePath "$Install\unins000.exe" -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -WindowStyle Hidden -Wait -PassThru
         if ($Removal.ExitCode -ne 0) { throw "Uninstaller exited with $($Removal.ExitCode)" }
     }
     Exec "$BuildRoot\LexoraProbe.exe" @('--uninstalled')
@@ -199,7 +200,7 @@ if ($Smoke) {
       'PASS uninstall and COM unregistration', 'PENDING interactive host input and candidate UI') -join "`r`n"
     [IO.File]::WriteAllText("$Release\Windows-smoke.txt", "$SmokeLines`r`n", [Text.UTF8Encoding]::new($false))
 }
-Copy-Item "$Repo\docs\windows-install-alpha7.md" "$Release\Windows-install.md"
+Copy-Item "$Repo\docs\windows-install-alpha8.md" "$Release\Windows-install.md"
 $SumLines = Get-ChildItem -File $Release | Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | Sort-Object Name | ForEach-Object {
     $Hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
     "$Hash  $($_.Name)"
