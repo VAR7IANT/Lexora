@@ -1144,13 +1144,11 @@ impl Session {
             .iter()
             .filter(|(_, item)| {
                 item.strength == 1.0
-                    && (item.preview_correction
-                        || (item.stats.corrections > 0
-                            && now.saturating_sub(item.stats.last_seen_ms) <= DAY_MS / 48))
+                    && (item.preview || (item.stats.count > 0 && item.stats.last_seen_ms > 0))
             })
             .max_by(|(a_word, a), (b_word, b)| {
-                a.preview_correction
-                    .cmp(&b.preview_correction)
+                a.preview
+                    .cmp(&b.preview)
                     .then_with(|| a.stats.last_seen_ms.cmp(&b.stats.last_seen_ms))
                     .then_with(|| a.stats.corrections.cmp(&b.stats.corrections))
                     .then_with(|| a.stats.count.cmp(&b.stats.count))
@@ -1202,6 +1200,14 @@ impl Session {
         candidates.sort_by(|a, b| {
             source_priority(b.origin)
                 .cmp(&source_priority(a.origin))
+                // Recent exact successful insertion wins even over another word's
+                // accumulated preference. Manual/protected source semantics stay first.
+                .then_with(|| {
+                    let recent = |c: &Candidate| {
+                        preferred == Some(canonical_frequency_key(&c.text).as_str())
+                    };
+                    recent(b).cmp(&recent(a))
+                })
                 .then_with(|| b.score().total_cmp(&a.score()))
         });
     }
@@ -1314,9 +1320,8 @@ fn keep_best(history: &mut HashMap<String, LearningMatch>, word: &str, m: Learni
         let strength = |item: LearningMatch| {
             // Keep a recent exact correction attached to this code even if a
             // different spelling happened to have more usage for the same word.
-            let specific = item.strength == 1.0
-                && item.stats.corrections > 0
-                && now.saturating_sub(item.stats.last_seen_ms) <= DAY_MS / 48;
+            let specific =
+                item.strength == 1.0 && item.stats.count > 0 && item.stats.last_seen_ms > 0;
             (
                 specific,
                 learning_score(item, now) + repeated_preference(item, now),

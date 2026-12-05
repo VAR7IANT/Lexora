@@ -401,8 +401,8 @@ void build_model(Ui& ui) {
 
     // 学习进度与学习日志
     add_row(ui, kLearning, RowKind::LearnOverview, L"学习概览",
-            L"支持中文和自定义英文词（如 nodeseek），自动忽略输入后立刻删除的误打词 · DPAPI 加密");
-    r = add_row(ui, kLearning, RowKind::Setting, L"学习日志", L"按最近学习时间排序，展示已学词条与了解程度");
+            L"支持中文和自定义英文词（如 nodeseek），成功上屏立即学习，可确认撤销时撤回本次记录 · DPAPI 加密");
+    r = add_row(ui, kLearning, RowKind::Setting, L"学习日志", L"自动按最近学习时间排序，刚学过的词移到顶部");
     add_push(ui, r, L"刷新", Kind::Push, Action::RefreshLog, true);
     add_push(ui, r, L"清空…", Kind::Danger, Action::Clear, true);
     add_row(ui, kLearning, RowKind::LearnLog, L"最近学到的词条");
@@ -1489,6 +1489,20 @@ LRESULT CALLBACK settings_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
             update_names(*ui);
             SendMessageW(window, WM_CHANGEUISTATE, MAKEWPARAM(UIS_SET, UISF_HIDEFOCUS | UISF_HIDEACCEL), 0);
             fit_window(*ui);
+            SetTimer(window, 1, 500, nullptr);
+            return 0;
+        case WM_TIMER:
+            if (ui && wp == 1 && ui->page == kLearning && !IsIconic(window)) {
+                const auto revision = lexora_learning::detail::query_revision();
+                if (revision && revision != ui->learning.revision) {
+                    auto updated = lexora_learning::load_summary();
+                    if (updated.storage_available) {
+                        ui->learning = std::move(updated);
+                        layout(*ui);
+                        refresh(*ui);
+                    }
+                }
+            }
             return 0;
         case WM_UPDATEUISTATE:
             if (ui && (HIWORD(wp) & UISF_HIDEFOCUS)) {

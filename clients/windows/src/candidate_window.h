@@ -1,11 +1,13 @@
 #pragma once
 
 #include "common.h"
+#include "lexora.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cwctype>
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -300,6 +302,27 @@ public:
         visible_ = false;
         has_last_caret_ = false;
         release_fonts();
+    }
+
+    std::function<void(uint32_t, uint32_t)> on_action;
+
+    // Shared hit test for the real popup and the layout regression tests.
+    bool click(POINT point) {
+        uint32_t kind = 0, value = 0;
+        for (size_t i = 0; i < layout_.items.size(); ++i) {
+            if (PtInRect(&layout_.items[i].pill, point)) {
+                kind = LEXORA_CHOOSE; value = static_cast<uint32_t>(i); break;
+            }
+        }
+        if (!kind && layout_.show_page) {
+            if (model_.has_prev && PtInRect(&layout_.prev_rect, point)) kind = LEXORA_PREVIOUS;
+            else if (model_.has_next && PtInRect(&layout_.next_rect, point)) kind = LEXORA_NEXT;
+        }
+        if (!kind || !on_action) return false;
+        // The callback can hide/replace the popup while selecting a word.
+        auto action = on_action;
+        action(kind, value);
+        return true;
     }
 
     bool has_content() const noexcept { return !model_.candidates.empty(); }
@@ -1145,6 +1168,9 @@ private:
                 return 1;
             case WM_MOUSEACTIVATE:
                 return MA_NOACTIVATE;
+            case WM_LBUTTONUP:
+                if (self) self->click(POINT{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))});
+                return 0;
             case WM_TIMER:
                 if (self && wp == kAnimTimer) self->on_timer();
                 return 0;

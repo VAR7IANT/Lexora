@@ -55,11 +55,22 @@ struct StoreRevision {
     bool operator!=(const StoreRevision& rhs) const { return !(*this == rhs); }
 };
 
+// Process-local receipt for one acknowledged delta. Never restore a whole snapshot on undo.
+struct UndoReceipt {
+    Entry applied;
+    std::optional<Entry> before;
+    std::optional<DWORD> generation;
+    uint32_t count_delta = 0;
+    uint32_t correction_delta = 0;
+    bool active = false;
+};
+
 struct RecordResult {
     Entry entry;
     StoreRevision previous;
     std::optional<StoreRevision> revision;
     bool evicted = false;
+    UndoReceipt undo;
 };
 
 enum class SnapshotResult { Unchanged, Changed, Unavailable, Corrupt };
@@ -69,6 +80,7 @@ struct Summary {
     uint64_t total_commits = 0;
     uint32_t tier_counts[4]{0, 0, 0, 0};
     int avg_mastery_percent = 0;
+    std::optional<StoreRevision> revision;
     bool storage_available = false;  // A missing file is a valid empty store.
 };
 
@@ -503,6 +515,38 @@ inline bool save_unlocked(const std::vector<Entry>& entries) {
     return write_file_atomic(dir, path, cipher);
 }
 
+// Access only while holding ScopedMutex. A replaced file (including another
+// process's commit) invalidates the decrypted snapshot before applying a delta.
+struct CachedStore {
+    std::optional<StoreRevision> revision;
+    std::vector<Entry> entries;
+};
+inline CachedStore& cached_store() { static CachedStore cache; return cache; }
+
+inline StoreRead load_cached(std::vector<Entry>& entries, StoreRevision* revision = nullptr) {
+    auto& cache = cached_store();
+    const auto current = query_revision();
+    if (current && cache.revision && *current == *cache.revision) {
+        entries = cache.entries;
+        if (revision) *revision = *current;
+        return StoreRead::Ok;
+    }
+    StoreRevision loaded{};
+    const auto result = load_unlocked(entries, &loaded);
+    if (result == StoreRead::Ok) {
+        cache.entries = entries;
+        cache.revision = loaded;
+        if (revision) *revision = loaded;
+    } else cache = {};
+    return result;
+}
+
+inline void cache_saved(const std::vector<Entry>& entries, const std::optional<StoreRevision>& revision) {
+    auto& cache = cached_store();
+    cache.revision = revision;
+    cache.entries = entries;
+}
+
 }  // namespace detail
 
 // An unchanged file needs only a metadata read. On replacement, obtain the new
@@ -514,7 +558,7 @@ inline SnapshotResult load_snapshot_since(const std::optional<StoreRevision>& kn
     if (known && *known == *observed) return SnapshotResult::Unchanged;
     detail::ScopedMutex lock;
     if (!lock.locked) return SnapshotResult::Unavailable;
-    const auto result = detail::load_unlocked(entries, &revision);
+    const auto result = detail::load_cached(entries, &revision);
     if (result == detail::StoreRead::Corrupt) return SnapshotResult::Corrupt;
     if (result != detail::StoreRead::Ok) return SnapshotResult::Unavailable;
     return known && *known == revision ? SnapshotResult::Unchanged : SnapshotResult::Changed;
@@ -533,7 +577,9 @@ inline uint32_t retention_value(const Entry& e, uint64_t now_ms) {
 inline Summary load_summary() {
     Summary out{};
     detail::ScopedMutex lock;
-    if (!lock.locked || detail::load_unlocked(out.entries) != detail::StoreRead::Ok) return out;
+    StoreRevision revision{};
+    if (!lock.locked || detail::load_unlocked(out.entries, &revision) != detail::StoreRead::Ok) return out;
+    out.revision = revision;
     out.storage_available = true;
 
     std::sort(out.entries.begin(), out.entries.end(), [](const Entry& a, const Entry& b) {
@@ -573,7 +619,7 @@ inline bool record_word(const std::wstring& raw_code, const std::wstring& raw_wo
 
     std::vector<Entry> entries;
     StoreRevision previous{};
-    if (detail::load_unlocked(entries, &previous) != detail::StoreRead::Ok) return false;
+    if (detail::load_cached(entries, &previous) != detail::StoreRead::Ok) return false;
 
     const uint64_t wall_ms = now_epoch_ms();
     uint64_t now = wall_ms;
@@ -602,6 +648,11 @@ inline bool record_word(const std::wstring& raw_code, const std::wstring& raw_wo
         entries.push_back({code, word, 0, now, now, 0});
         found = std::prev(entries.end());
     }
+    UndoReceipt undo;
+    undo.before = found->count ? std::optional<Entry>(*found) : std::nullopt;
+    undo.generation = expected_generation;
+    const auto old_count = found->count;
+    const auto old_corrections = found->corrections;
     if (found->count < UINT32_MAX) ++found->count;
     if (correction && found->corrections < found->count) ++found->corrections;
     found->last_seen_ms = now;
@@ -609,9 +660,43 @@ inline bool record_word(const std::wstring& raw_code, const std::wstring& raw_wo
     // Construct the acknowledgement before replacement; no in-memory success
     // may be reported until the encrypted file has been atomically committed.
     Entry acknowledged;
-    if (result) acknowledged = *found;
+    if (result) {
+        acknowledged = *found;
+        undo.applied = *found;
+        undo.count_delta = found->count - old_count;
+        undo.correction_delta = found->corrections - old_corrections;
+        undo.active = true;
+    }
     if (!detail::save_unlocked(entries)) return false;
-    if (result) *result = {std::move(acknowledged), previous, detail::query_revision(), evicted};
+    const auto revision = detail::query_revision();
+    detail::cache_saved(entries, revision);
+    if (result) *result = {std::move(acknowledged), previous, revision, evicted, std::move(undo)};
+    return true;
+}
+
+// Subtract this receipt under the same cross-process lock as record_word. A later
+// writer's counts and timestamp survive; clearing/eviction cannot revive a receipt.
+inline bool rollback_word(UndoReceipt& receipt) {
+    if (!receipt.active) return false;
+    detail::ScopedMutex lock;
+    if (!lock.locked) return false;
+    if (receipt.generation && read_setting(L"ClearGeneration") != *receipt.generation) return false;
+    std::vector<Entry> entries;
+    if (detail::load_cached(entries) != detail::StoreRead::Ok) return false;
+    const auto& applied = receipt.applied;
+    auto found = std::find_if(entries.begin(), entries.end(), [&](const Entry& e) {
+        return e.code == applied.code && e.word == applied.word && e.first_seen_ms == applied.first_seen_ms;
+    });
+    if (found == entries.end() || found->count < receipt.count_delta ||
+        found->corrections < receipt.correction_delta) return false;
+    found->count -= receipt.count_delta;
+    found->corrections -= receipt.correction_delta;
+    if (!found->count) entries.erase(found);
+    else if (found->last_seen_ms == applied.last_seen_ms && receipt.before)
+        found->last_seen_ms = receipt.before->last_seen_ms;
+    if (!detail::save_unlocked(entries)) return false;
+    detail::cache_saved(entries, detail::query_revision());
+    receipt.active = false;
     return true;
 }
 

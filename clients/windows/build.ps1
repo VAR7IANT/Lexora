@@ -165,6 +165,12 @@ try {
     Exec 'cl.exe' ($Cxx + @("$PSScriptRoot\tests\learning_privacy.cpp",
         '/link',"/OUT:$BuildRoot\LexoraLearningPrivacy.exe") + $Library)
     Exec "$BuildRoot\LexoraLearningPrivacy.exe" @("$BuildRoot\learning-test-data")
+    Exec 'cl.exe' ($Cxx + @('/wd4100', "$PSScriptRoot\tests\commit_learning.cpp",
+        '/link',"/OUT:$BuildRoot\LexoraCommitLearning.exe") + $Library)
+    Exec "$BuildRoot\LexoraCommitLearning.exe" @("$BuildRoot\commit-test-data", $Payload)
+    Exec 'cl.exe' ($Cxx + @("$PSScriptRoot\tests\settings_learning.cpp",
+        '/link','/SUBSYSTEM:CONSOLE',"/OUT:$BuildRoot\LexoraSettingsLearning.exe") + $Library)
+    Exec "$BuildRoot\LexoraSettingsLearning.exe" @("$BuildRoot\settings-test-data")
     Exec 'cl.exe' ($Cxx + @("$PSScriptRoot\tests\dev_mode.cpp",
         '/link',"/OUT:$BuildRoot\LexoraDevMode.exe") + $Library)
     Exec "$BuildRoot\LexoraDevMode.exe" @("$PSScriptRoot\Lexora.iss")
