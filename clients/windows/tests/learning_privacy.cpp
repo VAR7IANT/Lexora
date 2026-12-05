@@ -13,17 +13,17 @@ void check_field_learning_policy() {
     check(app_property_status(E_FAIL, false) == ScopeRead::Unavailable &&
           app_property_status(E_NOTIMPL, false) == ScopeRead::Unavailable &&
           app_property_status(S_OK, false) == ScopeRead::Unavailable,
-          "failed property read or missing expected object must fail closed");
+          "failed property read or missing expected object must be distinguished from absent labels");
     check(app_property_status(S_OK, true) == ScopeRead::Present, "property object rejected");
     VARIANT scope_value{};
     check(scope_value_status(S_FALSE, scope_value, true) == ScopeRead::Absent,
           "unlabeled caret rejected");
     check(scope_value_status(E_FAIL, scope_value, true) == ScopeRead::Unavailable &&
           scope_value_status(S_FALSE, scope_value, false) == ScopeRead::Unavailable,
-          "failed or ambiguous range read must fail closed");
+          "failed or ambiguous range read must be distinguished from absent labels");
     scope_value.vt = VT_UNKNOWN;
     check(scope_value_status(S_OK, scope_value, true) == ScopeRead::Unavailable,
-          "null scope object must fail closed");
+          "null scope object must be distinguished from absent labels");
     InputScopePolicy chat;
     chat.add(IS_DEFAULT);
     chat.add(IS_CHAT);
@@ -45,13 +45,15 @@ void check_field_learning_policy() {
     InputScopePolicy unsupported;
     unsupported.add(IS_DIGITS);
     check(field_learning(unsupported.kind(), true) == FieldLearning::Blocked, "digits may contain verification codes");
-    const auto unlabeled = field_learning(FieldKind::Unclassified, true);
-    check(unlabeled == FieldLearning::SelectedChinese, "unlabeled policy must be explicit Chinese only");
-    check(permits_learning(unlabeled, true, false, true, true), "unlabeled explicit Chinese pick rejected");
-    check(!permits_learning(unlabeled, true, false, false, true), "unlabeled raw English admitted");
-    check(!permits_learning(unlabeled, false, false, true, true), "master switch bypassed");
-    check(!permits_learning(unlabeled, true, true, true, true), "privacy switch bypassed");
-    check(field_learning(FieldKind::Unavailable, true) == FieldLearning::Blocked, "failed scope query must fail closed");
+    for (const auto kind : {FieldKind::Unclassified, FieldKind::Unavailable}) {
+        check(field_learning(kind, false) == FieldLearning::Blocked, "default behavior widened");
+        const auto policy = field_learning(kind, true);
+        check(policy == FieldLearning::Normal, "explicitly enabled fallback must behave like regular text");
+        check(permits_learning(policy, true, false, true), "fallback rejected a normal learnable word");
+        check(!permits_learning(policy, true, false, false), "fallback admitted an unsupported word");
+        check(!permits_learning(policy, false, false, true), "master switch bypassed");
+        check(!permits_learning(policy, true, true, true), "privacy switch bypassed");
+    }
 }
 
 std::vector<uint8_t> legacy_snapshot() {

@@ -390,10 +390,10 @@ void build_model(Ui& ui) {
     r = add_row(ui, kPrivacy, RowKind::Setting, L"允许学习词频", L"默认关闭，词频只存本机。可在下方扩大允许学习的输入框");
     add_toggle(ui, r, L"Learning");
     r = add_row(ui, kPrivacy, RowKind::Setting, L"扩展学习范围",
-                L"支持聊天框和搜索框；未标注的输入框仅记明确选中的中文，私密框不学。");
+                L"默认关闭。开启后，聊天、搜索及无法识别类型的框按普通文本学习。");
     add_toggle(ui, r, lexora_learning::kExtendedLearningSetting);
     r = add_row(ui, kPrivacy, RowKind::Tags, L"这些输入框里始终停用中文组字",
-                L"按应用标记的输入类型识别。不要在未标注的输入框里输入密钥；必要时打开隐私模式。");
+                L"仅能保护应用正确标注的敏感框。输入敏感内容前，请开启隐私模式。");
     static const wchar_t* const kTags[] = {L"密码", L"PIN", L"数字", L"网址", L"邮箱", L"电话"};
     for (const wchar_t* tag : kTags) ui.rows[r].items.emplace_back(tag);
     r = add_row(ui, kPrivacy, RowKind::Setting, L"清除学习数据", L"清空本机加密学习日志与已记录词频，无法撤销");

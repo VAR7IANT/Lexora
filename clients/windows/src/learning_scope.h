@@ -7,7 +7,7 @@
 
 namespace lexora_learning {
 enum class FieldKind { Unclassified, NormalText, ChatOrSearch, PrivateText, Sensitive, Unavailable };
-enum class FieldLearning { Blocked, SelectedChinese, Normal };
+enum class FieldLearning { Blocked, Normal };
 
 enum class ScopeRead { Absent, Present, Unavailable };
 
@@ -83,11 +83,17 @@ struct InputScopePolicy {
 };
 
 inline FieldLearning field_learning(FieldKind kind, bool extended) {
-    if (kind == FieldKind::NormalText ||
-        (extended && kind == FieldKind::ChatOrSearch))
-        return FieldLearning::Normal;
-    if (extended && kind == FieldKind::Unclassified)
-        return FieldLearning::SelectedChinese;
+    switch (kind) {
+        case FieldKind::NormalText:
+            return FieldLearning::Normal;
+        case FieldKind::ChatOrSearch:
+        case FieldKind::Unclassified:
+        case FieldKind::Unavailable:
+            return extended ? FieldLearning::Normal : FieldLearning::Blocked;
+        case FieldKind::PrivateText:
+        case FieldKind::Sensitive:
+            return FieldLearning::Blocked;
+    }
     return FieldLearning::Blocked;
 }
 
@@ -97,9 +103,7 @@ inline uint32_t core_scope(FieldKind kind, FieldLearning policy) {
 }
 
 inline bool permits_learning(FieldLearning policy, bool enabled, bool private_mode,
-                             bool selected_chinese, bool normal_word) {
-    if (!enabled || private_mode) return false;
-    return policy == FieldLearning::Normal ? normal_word :
-           policy == FieldLearning::SelectedChinese && selected_chinese;
+                             bool normal_word) {
+    return policy == FieldLearning::Normal && enabled && !private_mode && normal_word;
 }
 }  // namespace lexora_learning

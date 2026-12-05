@@ -900,10 +900,8 @@ private:
                                   lexora_learning::is_learnable_english(text);
             // A phrase finished piece by piece (e.g. 我也 then 是) is learned whole for the
             // full code, so the next time it comes back in one step.
-            // Without a field label, accept only a deliberate Chinese pick.
-            // Never persist raw Latin input from a potentially unmarked secure field.
             const bool should_log = lexora_learning::permits_learning(field_learning_, learning, private_,
-                cjk_pick, cjk_pick || (eng_pick && !segment_selected_));
+                cjk_pick || (eng_pick && !segment_selected_));
             const std::wstring learned_code = should_log ? (eng_pick ? text : raw_code_) : std::wstring{};
             const auto hr = text.empty() ? E_FAIL : replace(context, ec, text);
             if (SUCCEEDED(hr)) {
@@ -1119,8 +1117,8 @@ private:
                 }
                 model.dev_label += L"\n";
                 model.dev_label += learning_label(learn_state_);
-                if (field_learning_ == FieldLearning::SelectedChinese)
-                    model.dev_label += L"\n未标注输入框：仅学习明确选中的中文";
+                if (field_kind_ == FieldKind::Unclassified || field_kind_ == FieldKind::Unavailable)
+                    model.dev_label += L"\n扩展学习：按普通文本框处理";
             } else if (field_kind_ == FieldKind::PrivateText) {
                 model.dev_label += L"\n未学习：应用已标记为私密";
             } else if (field_kind_ == FieldKind::Unavailable) {
