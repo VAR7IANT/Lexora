@@ -1,10 +1,43 @@
 #include "learning_log.h"
+#include "learning_scope.h"
 #include "pending_learning.h"
 #include <algorithm>
 #include <cstdio>
 
 int failures = 0;
 void check(bool ok, const char* message) { if (!ok) { std::printf("FAIL %s\n", message); ++failures; } }
+void check_field_learning_policy() {
+    using namespace lexora_learning;
+    InputScopePolicy chat;
+    chat.add(IS_DEFAULT);
+    chat.add(IS_CHAT);
+    check(chat.kind() == FieldKind::ChatOrSearch, "chat label lost to ordinary text");
+    check(field_learning(chat.kind(), false) == FieldLearning::Blocked, "extension disabled did not preserve default");
+    check(field_learning(chat.kind(), true) == FieldLearning::Normal, "chat does not learn with extension enabled");
+    InputScopePolicy search;
+    search.add(IS_SEARCH_INCREMENTAL);
+    check(field_learning(search.kind(), true) == FieldLearning::Normal, "search not enabled");
+    InputScopePolicy private_text;
+    private_text.add(IS_TEXT);
+    private_text.add(IS_CHAT_WITHOUT_EMOJI);
+    private_text.add(IS_PRIVATE);
+    check(core_scope(private_text.kind(), field_learning(private_text.kind(), true)) == LEXORA_UNKNOWN,
+          "private fields must compose but never use personal ranking");
+    private_text.add(IS_NUMERIC_PASSWORD);
+    check(private_text.password && core_scope(private_text.kind(), field_learning(private_text.kind(), true))
+          == LEXORA_SENSITIVE, "password label must win over every positive label");
+    InputScopePolicy unsupported;
+    unsupported.add(IS_DIGITS);
+    check(field_learning(unsupported.kind(), true) == FieldLearning::Blocked, "digits may contain verification codes");
+    const auto unlabeled = field_learning(FieldKind::Unclassified, true);
+    check(unlabeled == FieldLearning::SelectedChinese, "unlabeled policy must be explicit Chinese only");
+    check(permits_learning(unlabeled, true, false, true, true), "unlabeled explicit Chinese pick rejected");
+    check(!permits_learning(unlabeled, true, false, false, true), "unlabeled raw English admitted");
+    check(!permits_learning(unlabeled, false, false, true, true), "master switch bypassed");
+    check(!permits_learning(unlabeled, true, true, true, true), "privacy switch bypassed");
+    check(field_learning(FieldKind::Unavailable, true) == FieldLearning::Blocked, "failed scope query must fail closed");
+}
+
 std::vector<uint8_t> legacy_snapshot() {
     using namespace lexora_learning;
     std::vector<uint8_t> bytes;
@@ -25,6 +58,7 @@ std::vector<uint8_t> legacy_snapshot() {
 }
 
 int wmain(int argc, wchar_t** argv) {
+    check_field_learning_policy();
     using namespace lexora_learning;
     check(is_learnable_english(L"hello"), "common English word rejected");
     check(is_learnable_english(L"nodeseek"), "custom English word rejected");

@@ -7,7 +7,7 @@
 #include "version.h"
 
 #include <initguid.h>
-#include <inputscope.h>
+#include "learning_scope.h"
 #include <oleauto.h>
 #include <algorithm>
 #include <functional>
@@ -179,67 +179,43 @@ ComPtr<ITfRange> selection(ITfContext* context, TfEditCookie ec) {
     return range;
 }
 
-bool is_password_scope(InputScope scope) {
-    switch (scope) {
-        case IS_PASSWORD:
-        case IS_NUMERIC_PASSWORD:
-        case IS_NUMERIC_PIN:
-        case IS_ALPHANUMERIC_PIN:
-        case IS_ALPHANUMERIC_PIN_SET:
-            return true;
-        default:
-            return false;
-    }
-}
+using lexora_learning::FieldKind;
+using lexora_learning::FieldLearning;
 
-// `password` is set only when the app marks the field as a password or PIN box;
-// such fields are always treated as sensitive.
-uint32_t input_scope(ITfContext* context, TfEditCookie ec, bool* password = nullptr) {
+FieldKind input_scope(ITfContext* context, TfEditCookie ec, bool* password = nullptr) {
     if (password) *password = false;
-    if (input_disabled(context)) return LEXORA_SENSITIVE;
+    if (input_disabled(context)) return FieldKind::Sensitive;
     ComPtr<ITfReadOnlyProperty> property;
     auto range = selection(context, ec);
-    if (!range || FAILED(context->GetAppProperty(GUID_PROP_INPUTSCOPE, &property)))
-        return LEXORA_UNKNOWN;
+    if (!range) return FieldKind::Unavailable;
+    if (FAILED(context->GetAppProperty(GUID_PROP_INPUTSCOPE, &property)) || !property)
+        return FieldKind::Unclassified;
     VARIANT value{};
+    const HRESULT hr = property->GetValue(ec, range.Get(), &value);
     ComPtr<ITfInputScope> scopes;
-    if (SUCCEEDED(property->GetValue(ec, range.Get(), &value)) &&
-        value.vt == VT_UNKNOWN && value.punkVal)
-        value.punkVal->QueryInterface(IID_PPV_ARGS(&scopes));
+    const bool reported = SUCCEEDED(hr) && value.vt == VT_UNKNOWN && value.punkVal;
+    if (reported) value.punkVal->QueryInterface(IID_PPV_ARGS(&scopes));
     VariantClear(&value);
-    if (!scopes) return LEXORA_UNKNOWN;
+    if (FAILED(hr) || (reported && !scopes)) return FieldKind::Unavailable;
+    if (!scopes) return FieldKind::Unclassified;
+
     InputScope* list = nullptr;
     UINT count = 0;
-    bool saw_text = false;
-    bool saw_no_learn = false;
-    bool saw_sensitive = false;
-    if (SUCCEEDED(scopes->GetInputScopes(&list, &count)) && list) {
-        for (UINT i = 0; i < count; ++i) {
-            switch (list[i]) {
-                case IS_DEFAULT:
-                case IS_TEXT:
-                case IS_CHINESE_HALFWIDTH:
-                case IS_CHINESE_FULLWIDTH:
-                    saw_text = true;
-                    break;
-                case IS_SEARCH:
-                case IS_SEARCH_INCREMENTAL:
-                case IS_CHAT:
-                case IS_CHAT_WITHOUT_EMOJI:
-                case IS_PRIVATE:
-                    saw_no_learn = true;
-                    break;
-                default:
-                    saw_sensitive = true;
-                    if (password && is_password_scope(list[i])) *password = true;
-                    break;
-            }
-            if (saw_sensitive) break;
-        }
+    lexora_learning::InputScopePolicy policy;
+    const HRESULT scope_hr = scopes->GetInputScopes(&list, &count);
+    if (SUCCEEDED(scope_hr) && list) {
+        for (UINT i = 0; i < count; ++i) policy.add(list[i]);
     }
+    const bool invalid = FAILED(scope_hr) || (count != 0 && !list);
     CoTaskMemFree(list);
-    if (saw_sensitive) return LEXORA_SENSITIVE;
-    return (saw_text && !saw_no_learn) ? LEXORA_TEXT_FIELD : LEXORA_UNKNOWN;
+    if (invalid) return FieldKind::Unavailable;
+    if (password) *password = policy.password;
+    return policy.kind();
+}
+
+FieldLearning read_field_learning(FieldKind kind) {
+    return lexora_learning::field_learning(kind,
+        read_setting(lexora_learning::kExtendedLearningSetting) != 0);
 }
 
 HRESULT clear_composition(ITfComposition* composition, TfEditCookie ec) {
@@ -531,6 +507,8 @@ private:
         ComPtr<ITfContext> top;
         if (FAILED(focus->GetTop(&top)) || !top) return;
         if (input_disabled(top.Get())) {
+            field_kind_ = FieldKind::Sensitive;
+            field_learning_ = FieldLearning::Blocked;
             scope_ = LEXORA_SENSITIVE;
             api_.lexora_set_scope(session_, scope_);
             return;
@@ -541,7 +519,9 @@ private:
                     [this, guard, top](TfEditCookie ec) {
                         if (!session_ || composition_) return S_OK;
                         bool password = false;
-                        scope_ = input_scope(top.Get(), ec, &password);
+                        field_kind_ = input_scope(top.Get(), ec, &password);
+                        field_learning_ = read_field_learning(field_kind_);
+                        scope_ = lexora_learning::core_scope(field_kind_, field_learning_);
                         api_.lexora_set_scope(session_, scope_);
                         note_password_field(top.Get(), ec, password);
                         return S_OK;
@@ -624,6 +604,8 @@ private:
             // App A text can never leak into App B or into a password field.
             if (api_.lexora_set_context) api_.lexora_set_context(session_, nullptr, 0);
         }
+        field_kind_ = FieldKind::Unclassified;
+        field_learning_ = FieldLearning::Blocked;
         scope_ = LEXORA_UNKNOWN;
         in_password_ = false;
         hint_.hide();
@@ -755,6 +737,7 @@ private:
         learn_state_ = LearnState::Unverified;
         if (!range || previous_context.Get() != context || scope_ != LEXORA_TEXT_FIELD || private_) return;
         if (read_setting(L"Learning") == 0 || read_setting(L"Private") != 0 ||
+            read_field_learning(field_kind_) != field_learning_ ||
             read_setting(L"ClearGeneration") != clear_generation_) return;
         auto caret = selection(context, ec);
         BOOL collapsed = FALSE;
@@ -806,7 +789,7 @@ private:
             }
             if (!(state.flags & LEXORA_COMPOSING)) break;
         }
-        const bool should_log = learning && !private_ && scope_ == LEXORA_TEXT_FIELD &&
+        const bool should_log = learning && !private_ && field_learning_ == FieldLearning::Normal &&
                                 !segment_selected_ && steps == 1 && !raw_code_.empty() &&
                                 lexora_learning::is_learnable_word(committed);
         const std::wstring learned_code = should_log ? raw_code_ : std::wstring{};
@@ -829,11 +812,14 @@ private:
     HRESULT edit_key(ITfContext* context, TfEditCookie ec, WPARAM vk, Key key, BOOL* eaten) {
         if (context_ && context_.Get() != context) cancel_focus();
         bool password = false;
-        const auto field = input_scope(context, ec, &password);
+        const auto kind = input_scope(context, ec, &password);
+        const auto policy = read_field_learning(kind);
+        const auto field = lexora_learning::core_scope(kind, policy);
         note_password_field(context, ec, password);
         const bool privacy = read_setting(L"Private") != 0;
         const DWORD clear = read_setting(L"ClearGeneration");
-        if (field != scope_ || privacy != private_ || clear != clear_generation_) {
+        if (field != scope_ || kind != field_kind_ || policy != field_learning_ ||
+            privacy != private_ || clear != clear_generation_) {
             discard_pending_learn();
             clear_here(ec);
         }
@@ -842,6 +828,8 @@ private:
             learned_revision_.reset();
         }
         clear_generation_ = clear;
+        field_kind_ = kind;
+        field_learning_ = policy;
         scope_ = field;
         private_ = privacy;
         const bool learning = read_setting(L"Learning") != 0;
@@ -907,8 +895,10 @@ private:
                                   lexora_learning::is_learnable_english(text);
             // A phrase finished piece by piece (e.g. 我也 then 是) is learned whole for the
             // full code, so the next time it comes back in one step.
-            const bool should_log = learning && !private_ && scope_ == LEXORA_TEXT_FIELD &&
-                                    (cjk_pick || (eng_pick && !segment_selected_));
+            // Without a field label, accept only a deliberate Chinese pick.
+            // Never persist raw Latin input from a potentially unmarked secure field.
+            const bool should_log = lexora_learning::permits_learning(field_learning_, learning, private_,
+                cjk_pick, cjk_pick || (eng_pick && !segment_selected_));
             const std::wstring learned_code = should_log ? (eng_pick ? text : raw_code_) : std::wstring{};
             const auto hr = text.empty() ? E_FAIL : replace(context, ec, text);
             if (SUCCEEDED(hr)) {
@@ -1110,7 +1100,7 @@ private:
         if (!private_ && scope_ != LEXORA_SENSITIVE && read_setting(lexora_version::kDevModeSetting)) {
             model.dev_label = lexora_version::dev_label();
             if (scope_ == LEXORA_TEXT_FIELD) {
-                if (api_.lexora_candidate_diagnostic) {
+                if (field_learning_ == FieldLearning::Normal && api_.lexora_candidate_diagnostic) {
                     uint32_t count = 0;
                     if (api_.lexora_candidate_diagnostic(session_, 0, nullptr, 0, &count) == LEXORA_BUFFER &&
                         count && count <= 208) {
@@ -1124,8 +1114,14 @@ private:
                 }
                 model.dev_label += L"\n";
                 model.dev_label += learning_label(learn_state_);
+                if (field_learning_ == FieldLearning::SelectedChinese)
+                    model.dev_label += L"\n未标注输入框：仅学习明确选中的中文";
+            } else if (field_kind_ == FieldKind::PrivateText) {
+                model.dev_label += L"\n未学习：应用已标记为私密";
+            } else if (field_kind_ == FieldKind::Unavailable) {
+                model.dev_label += L"\n未学习：暂时无法确认输入框类型";
             } else {
-                model.dev_label += L"\n未学习：不是已确认的普通文本框";
+                model.dev_label += L"\n未学习：当前输入框需要开启扩展学习";
             }
         }
         shown_page_ = state.page;
@@ -1154,6 +1150,8 @@ private:
     bool has_caret_ = false;
     DesktopApi api_;
     uint64_t session_ = 0;
+    FieldKind field_kind_ = FieldKind::Unclassified;
+    FieldLearning field_learning_ = FieldLearning::Blocked;
     uint32_t scope_ = LEXORA_UNKNOWN;
     bool keys_advised_ = false;
     bool private_ = false;
