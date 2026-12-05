@@ -3,10 +3,28 @@
 #include "lexora.h"
 
 #include <inputscope.h>
+#include <oleauto.h>
 
 namespace lexora_learning {
 enum class FieldKind { Unclassified, NormalText, ChatOrSearch, PrivateText, Sensitive, Unavailable };
 enum class FieldLearning { Blocked, SelectedChinese, Normal };
+
+enum class ScopeRead { Absent, Present, Unavailable };
+
+// TSF documents S_FALSE as the host not supporting this app property.
+inline ScopeRead app_property_status(HRESULT hr, bool has_property) {
+    if (hr == S_FALSE && !has_property) return ScopeRead::Absent;
+    return hr == S_OK && has_property ? ScopeRead::Present : ScopeRead::Unavailable;
+}
+
+inline ScopeRead scope_value_status(HRESULT hr, const VARIANT& value, bool collapsed) {
+    if (hr == S_OK && value.vt == VT_UNKNOWN && value.punkVal) return ScopeRead::Present;
+    // S_FALSE also covers a range with mixed property values. Accept an empty
+    // result as unlabeled only for a collapsed caret, not a selected range.
+    if ((hr == S_OK || hr == S_FALSE) && value.vt == VT_EMPTY && collapsed)
+        return ScopeRead::Absent;
+    return ScopeRead::Unavailable;
+}
 
 inline constexpr wchar_t kExtendedLearningSetting[] = L"ExtendedLearning";
 

@@ -188,16 +188,21 @@ FieldKind input_scope(ITfContext* context, TfEditCookie ec, bool* password = nul
     ComPtr<ITfReadOnlyProperty> property;
     auto range = selection(context, ec);
     if (!range) return FieldKind::Unavailable;
-    if (FAILED(context->GetAppProperty(GUID_PROP_INPUTSCOPE, &property)) || !property)
-        return FieldKind::Unclassified;
+    const HRESULT property_hr = context->GetAppProperty(GUID_PROP_INPUTSCOPE, &property);
+    const auto property_status = lexora_learning::app_property_status(property_hr, !!property);
+    if (property_status == lexora_learning::ScopeRead::Absent) return FieldKind::Unclassified;
+    if (property_status != lexora_learning::ScopeRead::Present) return FieldKind::Unavailable;
     VARIANT value{};
     const HRESULT hr = property->GetValue(ec, range.Get(), &value);
+    BOOL collapsed = FALSE;
+    const bool known_caret = value.vt == VT_EMPTY && SUCCEEDED(range->IsEmpty(ec, &collapsed)) && collapsed;
+    const auto value_status = lexora_learning::scope_value_status(hr, value, known_caret);
     ComPtr<ITfInputScope> scopes;
-    const bool reported = SUCCEEDED(hr) && value.vt == VT_UNKNOWN && value.punkVal;
-    if (reported) value.punkVal->QueryInterface(IID_PPV_ARGS(&scopes));
+    if (value_status == lexora_learning::ScopeRead::Present)
+        value.punkVal->QueryInterface(IID_PPV_ARGS(&scopes));
     VariantClear(&value);
-    if (FAILED(hr) || (reported && !scopes)) return FieldKind::Unavailable;
-    if (!scopes) return FieldKind::Unclassified;
+    if (value_status == lexora_learning::ScopeRead::Absent) return FieldKind::Unclassified;
+    if (!scopes) return FieldKind::Unavailable;
 
     InputScope* list = nullptr;
     UINT count = 0;

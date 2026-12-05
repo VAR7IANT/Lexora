@@ -8,6 +8,22 @@ int failures = 0;
 void check(bool ok, const char* message) { if (!ok) { std::printf("FAIL %s\n", message); ++failures; } }
 void check_field_learning_policy() {
     using namespace lexora_learning;
+    check(app_property_status(S_FALSE, false) == ScopeRead::Absent,
+          "documented unsupported property should be considered unlabeled");
+    check(app_property_status(E_FAIL, false) == ScopeRead::Unavailable &&
+          app_property_status(E_NOTIMPL, false) == ScopeRead::Unavailable &&
+          app_property_status(S_OK, false) == ScopeRead::Unavailable,
+          "failed property read or missing expected object must fail closed");
+    check(app_property_status(S_OK, true) == ScopeRead::Present, "property object rejected");
+    VARIANT scope_value{};
+    check(scope_value_status(S_FALSE, scope_value, true) == ScopeRead::Absent,
+          "unlabeled caret rejected");
+    check(scope_value_status(E_FAIL, scope_value, true) == ScopeRead::Unavailable &&
+          scope_value_status(S_FALSE, scope_value, false) == ScopeRead::Unavailable,
+          "failed or ambiguous range read must fail closed");
+    scope_value.vt = VT_UNKNOWN;
+    check(scope_value_status(S_OK, scope_value, true) == ScopeRead::Unavailable,
+          "null scope object must fail closed");
     InputScopePolicy chat;
     chat.add(IS_DEFAULT);
     chat.add(IS_CHAT);
