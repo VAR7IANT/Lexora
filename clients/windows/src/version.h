@@ -6,7 +6,7 @@
 
 #include <string>
 
-#define LEXORA_VERSION_W L"0.1.0-alpha.6"
+#define LEXORA_VERSION_W L"0.1.0-alpha.7"
 
 // build.ps1 writes build_info.h (short git commit) next to the objects; a build
 // without it (no git checkout) simply shows no commit.
@@ -27,7 +27,7 @@ inline constexpr wchar_t kCommit[] = LEXORA_BUILD_COMMIT_W;
 // Settings value under HKCU\Software\Lexora\Alpha; 0 or missing = off.
 inline constexpr wchar_t kDevModeSetting[] = L"DevMode";
 
-// "开发者模式 · 0.1.0-alpha.6 · 6fa7778" (commit part only when known).
+// "开发者模式 · 0.1.0-alpha.7 · 6fa7778" (commit part only when known).
 inline std::wstring dev_label(const wchar_t* version = kVersion, const wchar_t* commit = kCommit) {
     std::wstring label = L"开发者模式 · ";
     label += version;

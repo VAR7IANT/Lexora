@@ -1,6 +1,7 @@
 #include "common.h"
 #include "candidate_window.h"
 #include "learning_log.h"
+#include "learning_scope.h"
 #include "updater.h"
 #include "version.h"
 
@@ -386,10 +387,13 @@ void build_model(Ui& ui) {
             L"输入法核心不含任何联网代码。开启学习后，词频与学习日志仅以 Windows DPAPI 加密保存在本机，随时可一键清空。");
     r = add_row(ui, kPrivacy, RowKind::Setting, L"隐私模式", L"暂停词频学习和个性化排序，候选窗显示盾牌标记");
     add_toggle(ui, r, L"Private");
-    r = add_row(ui, kPrivacy, RowKind::Setting, L"允许学习词频", L"默认关闭；只在标记为普通文本的输入框里学习");
+    r = add_row(ui, kPrivacy, RowKind::Setting, L"允许学习词频", L"默认关闭，词频只存本机。可在下方扩大允许学习的输入框");
     add_toggle(ui, r, L"Learning");
+    r = add_row(ui, kPrivacy, RowKind::Setting, L"扩展学习范围",
+                L"默认关闭。开启后，聊天、搜索及无法识别类型的框按普通文本学习。");
+    add_toggle(ui, r, lexora_learning::kExtendedLearningSetting);
     r = add_row(ui, kPrivacy, RowKind::Tags, L"这些输入框里始终停用中文组字",
-                L"按应用标记的输入类型识别。搜索框、聊天框和私密输入框可以打中文，但不学习。");
+                L"仅能保护应用正确标注的敏感框。输入敏感内容前，请开启隐私模式。");
     static const wchar_t* const kTags[] = {L"密码", L"PIN", L"数字", L"网址", L"邮箱", L"电话"};
     for (const wchar_t* tag : kTags) ui.rows[r].items.emplace_back(tag);
     r = add_row(ui, kPrivacy, RowKind::Setting, L"清除学习数据", L"清空本机加密学习日志与已记录词频，无法撤销");
@@ -1143,8 +1147,8 @@ void paint(Ui& ui, HDC target) {
                         !ui.learning.storage_available ? L"未修改或清空本机学习数据。可以稍后刷新。"
                         : priv ? L"关闭隐私模式后，在普通文本输入框中选词上屏会自动记录词条与了解程度。"
                              : (learn_on
-                                    ? L"在标记为普通文本的输入框里选词上屏后，这里会展示学到的词条、选用次数与了解程度。"
-                                    : L"请在「隐私与学习」中开启「允许学习词频」；开启后仅在普通文本输入框中加密记录。");
+                                    ? L"在允许学习的输入框里选词、上屏并确认后，这里会展示词条、选用次数与了解程度。"
+                                    : L"请在「隐私与学习」中开启「允许学习词频」；开启后只在允许学习的输入框中加密记录。");
                     draw_line_text(dc, ui.heading, c.text, empty_title,
                                    RECT{left, rc.top + s(24), right, rc.top + s(50)}, DT_CENTER);
                     draw_wrapped(dc, ui.sub, c.sub, empty_sub,
