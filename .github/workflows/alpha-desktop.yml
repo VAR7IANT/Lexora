@@ -17,6 +17,7 @@ permissions:
 jobs:
   windows:
     name: Windows x64 安装及离线组字
+    if: github.event_name != 'workflow_dispatch' || inputs.model_release == ''
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
@@ -24,8 +25,29 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - shell: pwsh
+        run: ./clients/windows/build.ps1 -BuildRoot "$env:RUNNER_TEMP\lexora-alpha" -Smoke
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: lexora-alpha-windows-x64
+          path: ${{ runner.temp }}/lexora-alpha/release/
+          if-no-files-found: error
+
+  release-windows:
+    name: Windows x64 发布包（含离线模型）
+    if: github.event_name == 'workflow_dispatch' && inputs.model_release != ''
+    runs-on: windows-2025
+    timeout-minutes: 30
+    # GitHub requires write access to READ assets belonging to an unpublished draft.
+    # This job is manual-only; ordinary PR builds retain contents: read above.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
       - name: 获取发布用离线模型
-        if: github.event_name == 'workflow_dispatch' && inputs.model_release != ''
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -39,12 +61,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Release model download failed' }
           if (!(Test-Path -LiteralPath "$modelDir\lexora-context-lm-v2.lxmd" -PathType Leaf)) { throw 'Release model missing' }
       - shell: pwsh
-        env:
-          MODEL_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.model_release || '' }}
-        run: |
-          $options = @{ BuildRoot = "$env:RUNNER_TEMP\lexora-alpha"; Smoke = $true }
-          if ($env:MODEL_RELEASE) { $options.ModelPath = "$env:RUNNER_TEMP\lexora-release-model\lexora-context-lm-v2.lxmd" }
-          ./clients/windows/build.ps1 @options
+        run: ./clients/windows/build.ps1 -BuildRoot "$env:RUNNER_TEMP\lexora-alpha" -ModelPath "$env:RUNNER_TEMP\lexora-release-model\lexora-context-lm-v2.lxmd" -Smoke
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: lexora-alpha-windows-x64
