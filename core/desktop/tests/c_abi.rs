@@ -685,3 +685,77 @@ fn custom_english_learning_survives_confirmation_and_hydration() {
     );
     assert_eq!(lexora_close(session), 0);
 }
+
+fn candidates(id: u64, count: u32) -> Vec<String> {
+    (0..count).map(|i| text(id, 2, i)).collect()
+}
+
+#[test]
+fn unfinished_last_syllable_keeps_rime_reading_first() {
+    let path = shared_bundle().to_str().unwrap();
+    for intelligence in [1, 0] {
+        let mut session = 0;
+        assert_eq!(
+            unsafe { lexora_open(path.as_ptr(), path.len() as u32, &mut session) },
+            0
+        );
+        assert_eq!(lexora_set_scope(session, 1), 0);
+        assert_eq!(lexora_option(session, 3, intelligence), 0);
+
+        // `tayes` is ta+ye plus an unfinished `s` (same shape as `woyes`). Completing the tail
+        // to one guessed syllable (`tayesi` -> 他也死) or a two-edit English word (`tabs`) must
+        // not beat Rime's reading.
+        let state = type_code(session, "tayes");
+        let list = candidates(session, state.candidate_count);
+        assert_eq!(list[0], "他也是", "intelligence={intelligence}: {list:?}");
+        assert_eq!(key(session, 4, 0).flags & 4, 4);
+        assert_eq!(text(session, 3, 0), "他也是");
+        assert_eq!(lexora_finish_commit(session, 1), 0);
+        assert_eq!(lexora_close(session), 0);
+    }
+}
+
+#[test]
+fn phrase_picked_piece_by_piece_is_learned_whole() {
+    let path = shared_bundle().to_str().unwrap();
+    for intelligence in [1, 0] {
+        let mut session = 0;
+        assert_eq!(
+            unsafe { lexora_open(path.as_ptr(), path.len() as u32, &mut session) },
+            0
+        );
+        assert_eq!(lexora_set_scope(session, 1), 0);
+        assert_eq!(lexora_option(session, 1, 1), 0);
+        assert_eq!(lexora_option(session, 3, intelligence), 0);
+
+        let state = type_code(session, "niken");
+        let before = candidates(session, state.candidate_count);
+        assert_ne!(before[0], "呢肯", "intelligence={intelligence}: {before:?}");
+        // Pick 呢 for `ni`, then 肯 for the rest: the engine commits 呢肯 in one go.
+        let piece = before.iter().position(|w| w == "呢").unwrap() as u32;
+        let partial = key(session, 8, piece);
+        assert_eq!(partial.flags & 6, 2);
+        let second = candidates(session, partial.candidate_count)
+            .iter()
+            .position(|w| w == "肯")
+            .unwrap() as u32;
+        assert_eq!(key(session, 8, second).flags & 4, 4);
+        assert_eq!(text(session, 3, 0), "呢肯");
+        assert_eq!(lexora_finish_commit(session, 1), 0);
+
+        let state = type_code(session, "niken");
+        let after = candidates(session, state.candidate_count);
+        assert_eq!(after[0], "呢肯", "intelligence={intelligence}: {after:?}");
+        assert_eq!(key(session, 4, 0).flags & 4, 4);
+        assert_eq!(text(session, 3, 0), "呢肯");
+        assert_eq!(lexora_finish_commit(session, 1), 0);
+
+        // Private mode neither learns nor shows what was learned.
+        assert_eq!(lexora_option(session, 2, 1), 0);
+        let state = type_code(session, "niken");
+        assert_ne!(candidates(session, state.candidate_count)[0], "呢肯");
+        assert_eq!(lexora_reset(session), 0);
+        assert_eq!(lexora_option(session, 2, 0), 0);
+        assert_eq!(lexora_close(session), 0);
+    }
+}
