@@ -22,6 +22,13 @@ inline void backspace_learning_code(std::wstring& raw) {
     if (!raw.empty()) raw.pop_back();
 }
 
+// Match core/desktop's correction semantics: picking a non-top1 slot, picking
+// from a later page, or assembling a phrase segment-by-segment all count as
+// explicit corrections over the default top-1 candidate.
+inline bool is_correction_pick(bool segment_selected, bool segment_correction, bool corrected_pick) {
+    return segment_selected || segment_correction || corrected_pick;
+}
+
 // One tentative word, never a history. TSF must establish current scope, settings,
 // context identity and a collapsed caret before calling confirm().
 class PendingLearning {
@@ -42,12 +49,15 @@ public:
         const bool english = word.text.front() < 128;
         if (english) {
             if (suffix != L" ") return std::nullopt;
-        } else if (!suffix.empty() && suffix != L" ") {
-            // ASCII punctuation can be passed through by TSF at commit. These
-            // exact separators are safe for a wholly CJK selected word only.
-            constexpr std::wstring_view kCjkBoundaries = L"。！？、，；：,.!?;:";
-            if (suffix.size() != 1 || kCjkBoundaries.find(suffix.front()) == std::wstring_view::npos)
-                return std::nullopt;
+        } else if (!suffix.empty()) {
+            // ASCII/CJK punctuation and space separators can follow a committed
+            // CJK word before the next composition or Enter submission. Never
+            // accept alphanumeric continuations or long arbitrary gaps.
+            constexpr std::wstring_view kCjkBoundaries = L" 。！？、，；：”’）】》…,.!?;:";
+            if (suffix.size() > 2) return std::nullopt;
+            for (wchar_t ch : suffix) {
+                if (kCjkBoundaries.find(ch) == std::wstring_view::npos) return std::nullopt;
+            }
         }
         return word;
     }

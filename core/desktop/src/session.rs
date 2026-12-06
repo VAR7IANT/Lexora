@@ -1146,7 +1146,7 @@ impl Session {
                 item.strength == 1.0
                     && (item.preview_correction
                         || (item.stats.corrections > 0
-                            && now.saturating_sub(item.stats.last_seen_ms) <= DAY_MS / 48))
+                            && now.saturating_sub(item.stats.last_seen_ms) <= DAY_MS / 2))
             })
             .max_by(|(a_word, a), (b_word, b)| {
                 a.preview_correction
@@ -1158,10 +1158,16 @@ impl Session {
             })
             .map(|(word, _)| word.as_str());
         let preference = |word: &str, item: LearningMatch| {
+            let repeated = repeated_preference(item, now);
             if preferred == Some(word) {
-                2.10
+                let recent = if item.preview_correction {
+                    2.10
+                } else {
+                    2.10 * decay(item.stats.last_seen_ms, now, DAY_MS / 12)
+                };
+                recent.max(repeated)
             } else {
-                repeated_preference(item, now)
+                repeated
             }
         };
         let mut missing: Vec<_> = history
@@ -1295,7 +1301,9 @@ fn learning_components(record: LearningMatch, now: u64) -> (f32, f32, f32) {
 }
 
 fn repeated_preference(item: LearningMatch, now: u64) -> f32 {
-    if item.strength == 1.0 && item.stats.corrections > 0 && item.stats.count >= 3 {
+    if item.strength == 1.0
+        && (item.stats.corrections >= 2 || (item.stats.corrections > 0 && item.stats.count >= 3))
+    {
         // Repeated confirmations create a sustained but finite preference. Context
         // can matter again as that signal ages.
         1.45 * decay(item.stats.last_seen_ms, now, 14 * DAY_MS)
@@ -1316,7 +1324,7 @@ fn keep_best(history: &mut HashMap<String, LearningMatch>, word: &str, m: Learni
             // different spelling happened to have more usage for the same word.
             let specific = item.strength == 1.0
                 && item.stats.corrections > 0
-                && now.saturating_sub(item.stats.last_seen_ms) <= DAY_MS / 48;
+                && now.saturating_sub(item.stats.last_seen_ms) <= DAY_MS / 2;
             (
                 specific,
                 learning_score(item, now) + repeated_preference(item, now),
@@ -1347,11 +1355,10 @@ fn alias_strength(
 ) -> f32 {
     let expected = |p: Pronunciation| p.count == chars;
     if let Some(full) = recorded_pronunciation.filter(|&p| expected(p)) {
-        // An input that is already a complete spelling for this many characters
-        // should not be reinterpreted as a different pronunciation for recall.
-        if !query_pronunciation.is_some_and(expected)
-            && prefix_sequence_matches(query, recorded, full)
-        {
+        // Any input that is already a complete valid full-pinyin spelling (whether
+        // 1 syllable like `jin`/`fang`/`hen` or multi-syllable like `wohen`/`nihai`)
+        // must not be hijacked by cross-code recall of a longer learned phrase.
+        if query_pronunciation.is_none() && prefix_sequence_matches(query, recorded, full) {
             return 0.66;
         }
     }
@@ -1494,6 +1501,13 @@ mod learning_rank_tests {
             recalled_base + learning_score(correct, now) + repeated_preference(correct, now)
                 > base_for_position(0) + learning_score(competitor, now)
         );
+        let two_corrections = rec(2, now - 3 * DAY_MS, 2);
+        assert!(
+            recalled_base
+                + learning_score(two_corrections, now)
+                + repeated_preference(two_corrections, now)
+                > base_for_position(0) + learning_score(competitor, now)
+        );
         assert_eq!(repeated_preference(rec(2, now, 1), now), 0.0);
         assert_eq!(repeated_preference(rec(32, now, 0), now), 0.0);
         assert!(repeated_preference(correct, now + 70 * DAY_MS) < 0.05);
@@ -1513,11 +1527,19 @@ mod learning_rank_tests {
         };
         assert_eq!(strength("nihao", "nh", 2, false), 0.66);
         assert_eq!(strength("nihao", "nih", 2, false), 0.66);
+        assert_eq!(strength("nizhuangsha", "nzs", 3, false), 0.66);
+        assert_eq!(strength("nizhuangsha", "nizhs", 3, false), 0.66);
         assert_eq!(strength("nh", "nihao", 2, true), 0.52);
         assert_eq!(strength("nh", "nihao", 2, false), 0.0);
         assert_eq!(strength("nihao", "nihai", 2, true), 0.0);
         assert_eq!(strength("nihao", "ni", 2, true), 0.0);
         assert_eq!(strength("nihao", "nih", 3, true), 0.0);
+        // Valid shorter full-pinyin readings must never be hijacked by longer learned phrases.
+        assert_eq!(strength("jinian", "jin", 2, false), 0.0);
+        assert_eq!(strength("fangan", "fang", 2, false), 0.0);
+        assert_eq!(strength("henan", "hen", 2, false), 0.0);
+        assert_eq!(strength("yange", "yang", 2, false), 0.0);
+        assert_eq!(strength("wohenan", "wohen", 3, false), 0.0);
     }
 
     #[test]

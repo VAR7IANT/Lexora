@@ -177,44 +177,42 @@ fn syllable_rarity_penalty(s: &str) -> f32 {
     }
 }
 
-/// Returns `Some(seg_count)` when `s` is a valid mixed jianpin sequence (a mix of >=1 full pinyin
-/// syllables and >=1 consonant initials excluding bare vowels a/e/i/o/u/v, e.g., `zhongxy` -> 3,
-/// `yitdw` -> 4, `yizf` -> 3). Returns `None` for typos containing bare vowels like `dainnao`.
+/// Returns `Some(seg_count)` when `s` is a valid trailing-initial mixed jianpin sequence
+/// (`>= 1` full pinyin syllables followed by `>= 2` trailing consonant initials, e.g.,
+/// `zhongxy` -> 3, `yitdw` -> 4, `yizf` -> 3, `guancy` -> 3, `jintq` -> 3).
+/// Rejects interior broken-syllable typos like `qianjang`, `longmne`, `xiajgwei`, `dainnao`.
 pub fn mixed_jianpin_segments(s: &str) -> Option<usize> {
     let n = s.len();
-    if !(3..=16).contains(&n) || !s.bytes().all(|b| b.is_ascii_lowercase()) {
+    if !(4..=16).contains(&n) || !s.bytes().all(|b| b.is_ascii_lowercase()) {
         return None;
     }
-    // dp[i] = Some((total_segments, has_full_syl, has_initial))
-    let mut dp: Vec<Option<(usize, bool, bool)>> = vec![None; n + 1];
-    dp[0] = Some((0, false, false));
-    for i in 0..n {
-        let Some((segs, has_full, has_init)) = dp[i] else {
-            continue;
-        };
-        let b = s.as_bytes()[i];
-        // Transition 1: single consonant initial ONLY (exclude vowels a/e/i/o/u/v so typos don't match)
-        if !matches!(b, b'a' | b'e' | b'i' | b'o' | b'u' | b'v') {
-            let cand = (segs + 1, has_full, true);
-            if dp[i + 1].is_none_or(|cur| cand.0 < cur.0) {
-                dp[i + 1] = Some(cand);
-            }
+    // Count trailing consonant initials (excluding bare vowels a/e/i/o/u/v)
+    let mut tail_inits = 0usize;
+    for &b in s.as_bytes().iter().rev() {
+        if matches!(b, b'a' | b'e' | b'i' | b'o' | b'u' | b'v') {
+            break;
         }
-        // Transition 2: full pinyin syllable (len >= 2)
-        let max_len = (n - i).min(6);
-        for len in 2..=max_len {
-            if is_syllable(&s[i..i + len]) {
-                let cand = (segs + 1, true, has_init);
-                if dp[i + len].is_none_or(|cur| cand.0 < cur.0) {
-                    dp[i + len] = Some(cand);
+        tail_inits += 1;
+    }
+    if tail_inits < 2 {
+        return None;
+    }
+    // Prefer the longest full-pinyin head (fewest trailing initials, e.g., `guan+c+y` over `gua+n+c+y`)
+    for k in 2..=tail_inits {
+        let head = &s[..n - k];
+        if head.len() < 2 {
+            continue;
+        }
+        if let Some(head_segs) = segment_pinyin(head) {
+            if head_segs.iter().all(|seg| seg.len() >= 2) {
+                let total = head_segs.len() + k;
+                if (3..=6).contains(&total) {
+                    return Some(total);
                 }
             }
         }
     }
-    match dp[n] {
-        Some((segs, true, true)) if (2..=6).contains(&segs) => Some(segs),
-        _ => None,
-    }
+    None
 }
 
 /// QWERTY physical keyboard coordinates for adjacent-key error modeling.
@@ -762,6 +760,20 @@ mod tests {
             "woyeshi", "nihao", "jntq", "wsm", "pyhton", "nihoa", "s", "",
         ] {
             assert!(!is_pinyin_with_partial_tail(raw), "{raw}");
+        }
+    }
+
+    #[test]
+    fn mixed_jianpin_accepts_trailing_initials_and_rejects_typos() {
+        assert_eq!(mixed_jianpin_segments("zhongxy"), Some(3));
+        assert_eq!(mixed_jianpin_segments("yitdw"), Some(4));
+        assert_eq!(mixed_jianpin_segments("yizf"), Some(3));
+        assert_eq!(mixed_jianpin_segments("guancy"), Some(3));
+        assert_eq!(mixed_jianpin_segments("jintq"), Some(3));
+        for typo in [
+            "qianjang", "longmne", "xiajgwei", "dainnao", "jintain", "xihuna",
+        ] {
+            assert_eq!(mixed_jianpin_segments(typo), None, "{typo}");
         }
     }
 
