@@ -170,6 +170,12 @@ try {
     Exec 'cl.exe' ($Cxx + @("$PSScriptRoot\tests\learning_privacy.cpp",
         '/link',"/OUT:$BuildRoot\LexoraLearningPrivacy.exe") + $Library)
     Exec "$BuildRoot\LexoraLearningPrivacy.exe" @("$BuildRoot\learning-test-data")
+    Exec 'cl.exe' ($Cxx + @('/wd4100', "$PSScriptRoot\tests\commit_learning.cpp",
+        '/link',"/OUT:$BuildRoot\LexoraCommitLearning.exe") + $Library)
+    Exec "$BuildRoot\LexoraCommitLearning.exe" @("$BuildRoot\commit-test-data", $Payload)
+    Exec 'cl.exe' ($Cxx + @("$PSScriptRoot\tests\settings_learning.cpp",
+        '/link','/SUBSYSTEM:CONSOLE',"/OUT:$BuildRoot\LexoraSettingsLearning.exe") + $Library)
+    Exec "$BuildRoot\LexoraSettingsLearning.exe" @("$BuildRoot\settings-test-data")
     Exec 'cl.exe' ($Cxx + @("$PSScriptRoot\tests\dev_mode.cpp",
         '/link',"/OUT:$BuildRoot\LexoraDevMode.exe") + $Library)
     Exec "$BuildRoot\LexoraDevMode.exe" @("$PSScriptRoot\Lexora.iss")
@@ -177,7 +183,8 @@ try {
 Copy-Item "$PSScriptRoot\README.md" $Payload
 Exec $Iscc @("/DOutputDir=$Release","/DPayloadDir=$Payload","/DIconFile=$PSScriptRoot\res\lexora.ico","$PSScriptRoot\Lexora.iss")
 
-$Installer = "$Release\Lexora-0.1.0-alpha.9-windows-x64.exe"
+$DesktopVersion = [regex]::Match([IO.File]::ReadAllText("$PSScriptRoot\Lexora.iss"), '(?m)^#define AlphaVersion "([^"]+)"').Groups[1].Value
+$Installer = "$Release\Lexora-$DesktopVersion-windows-x64.exe"
 if ($Smoke) {
     $Install = "$env:ProgramFiles\Lexora Alpha"
     if (Test-Path -LiteralPath $Install) { throw 'Smoke test requires a fresh runner.' }
@@ -198,7 +205,7 @@ if ($Smoke) {
       'PASS uninstall and COM unregistration', 'PENDING interactive host input and candidate UI') -join "`r`n"
     [IO.File]::WriteAllText("$Release\Windows-smoke.txt", "$SmokeLines`r`n", [Text.UTF8Encoding]::new($false))
 }
-Copy-Item "$Repo\docs\windows-install-alpha9.md" "$Release\Windows-install.md"
+Copy-Item "$Repo\docs\windows-install-alpha10.md" "$Release\Windows-install.md"
 $SumLines = Get-ChildItem -File $Release | Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | Sort-Object Name | ForEach-Object {
     $Hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
     "$Hash  $($_.Name)"

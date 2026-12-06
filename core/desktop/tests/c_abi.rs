@@ -1031,6 +1031,38 @@ fn p0_recent_correction_decays_smoothly_past_thirty_minutes() {
     assert_eq!(lexora_close(session), 0);
 }
 
+#[test]
+fn latest_successful_exact_pick_floats_above_existing_preferences() {
+    let now = learning_epoch_ms();
+    for mode in [0, 1] {
+        let id = p0_test_session(mode);
+        for (code, old, selected) in [("ni", "你", "呢"), ("shi", "是", "时")] {
+            hydrate_v2(id, code, old, 1000, now - 2000, 100);
+            hydrate_v2(id, code, selected, 1, now, 0);
+            let state = type_code(id, code);
+            let choices = candidates(id, state.candidate_count);
+            eprintln!("recent mode={mode} {code}: {choices:?}");
+            assert_eq!(choices.first().map(String::as_str), Some(selected));
+            assert_eq!(lexora_reset(id), 0);
+        }
+        // The stored absolute snapshot is replayable after process restart.
+        assert_eq!(lexora_close(id), 0);
+        let reopened = p0_test_session(mode);
+        hydrate_v2(
+            reopened,
+            "ni",
+            "你",
+            1000,
+            now - 3 * 24 * 60 * 60 * 1000,
+            100,
+        );
+        hydrate_v2(reopened, "ni", "呢", 1, now - 2 * 24 * 60 * 60 * 1000, 0);
+        type_code(reopened, "ni");
+        assert_eq!(text(reopened, 2, 0), "呢");
+        assert_eq!(lexora_close(reopened), 0);
+    }
+}
+
 // The production dictionary is deliberately not bundled into the test tree. Test with the
 // exact deployed assets and checked model from a release, never a user's private store.
 #[test]

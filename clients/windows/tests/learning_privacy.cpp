@@ -28,29 +28,39 @@ void check_field_learning_policy() {
     chat.add(IS_DEFAULT);
     chat.add(IS_CHAT);
     check(chat.kind() == FieldKind::ChatOrSearch, "chat label lost to ordinary text");
-    check(field_learning(chat.kind(), false) == FieldLearning::Blocked, "extension disabled did not preserve default");
-    check(field_learning(chat.kind(), true) == FieldLearning::Normal, "chat does not learn with extension enabled");
+    check(field_learning(chat.kind()) == FieldLearning::Normal, "chat did not learn in full-scenario mode");
     InputScopePolicy search;
     search.add(IS_SEARCH_INCREMENTAL);
-    check(field_learning(search.kind(), true) == FieldLearning::Normal, "search not enabled");
+    check(field_learning(search.kind()) == FieldLearning::Normal, "search not enabled");
+    InputScopePolicy browser_url;
+    browser_url.add(IS_URL);
+    check(field_learning(browser_url.kind()) == FieldLearning::Normal &&
+          core_scope(browser_url.kind(), field_learning(browser_url.kind())) == LEXORA_TEXT_FIELD,
+          "browser URL/search bar must allow full-scenario composition and learning");
     InputScopePolicy private_text;
     private_text.add(IS_TEXT);
     private_text.add(IS_CHAT_WITHOUT_EMOJI);
     private_text.add(IS_PRIVATE);
-    check(core_scope(private_text.kind(), field_learning(private_text.kind(), true)) == LEXORA_UNKNOWN,
-          "private fields must compose but never use personal ranking");
+    check(field_learning(private_text.kind()) == FieldLearning::Normal &&
+          core_scope(private_text.kind(), field_learning(private_text.kind())) == LEXORA_TEXT_FIELD,
+          "IS_PRIVATE must participate in full-scenario learning when privacy mode is off");
     private_text.add(IS_NUMERIC_PASSWORD);
-    check(private_text.password && core_scope(private_text.kind(), field_learning(private_text.kind(), true))
-          == LEXORA_SENSITIVE, "password label must win over every positive label");
-    InputScopePolicy unsupported;
-    unsupported.add(IS_DIGITS);
-    check(field_learning(unsupported.kind(), true) == FieldLearning::Blocked, "digits may contain verification codes");
-    for (const auto kind : {FieldKind::Unclassified, FieldKind::Unavailable}) {
-        check(field_learning(kind, false) == FieldLearning::Blocked, "default behavior widened");
-        const auto policy = field_learning(kind, true);
-        check(policy == FieldLearning::Normal, "explicitly enabled fallback must behave like regular text");
-        check(permits_learning(policy, true, false, true), "fallback rejected a normal learnable word");
-        check(!permits_learning(policy, true, false, false), "fallback admitted an unsupported word");
+    check(private_text.password && field_learning(private_text.kind()) == FieldLearning::Blocked &&
+          core_scope(private_text.kind(), field_learning(private_text.kind())) == LEXORA_SENSITIVE,
+          "password label must win over every positive label");
+    for (auto pw : {IS_PASSWORD, IS_NUMERIC_PASSWORD, IS_NUMERIC_PIN, IS_ALPHANUMERIC_PIN, IS_ALPHANUMERIC_PIN_SET}) {
+        InputScopePolicy p;
+        p.add(pw);
+        check(p.password && p.kind() == FieldKind::Sensitive && field_learning(p.kind()) == FieldLearning::Blocked,
+              "password/PIN scope was not strictly blocked");
+    }
+    check(is_learning_enabled(0) && !is_learning_enabled(1), "default-on LearningOff helper broken");
+    for (const auto kind : {FieldKind::NormalText, FieldKind::ChatOrSearch, FieldKind::PrivateText,
+                            FieldKind::Unclassified, FieldKind::Unavailable}) {
+        const auto policy = field_learning(kind);
+        check(policy == FieldLearning::Normal, "full-scenario field must behave like regular text");
+        check(permits_learning(policy, true, false, true), "full-scenario rejected a normal learnable word");
+        check(!permits_learning(policy, true, false, false), "full-scenario admitted an unsupported word");
         check(!permits_learning(policy, false, false, true), "master switch bypassed");
         check(!permits_learning(policy, true, true, true), "privacy switch bypassed");
     }
@@ -223,46 +233,9 @@ int wmain(int argc, wchar_t** argv) {
     check(detail::parse_entries(plain, entries) && entries.size() == 1 &&
           entries[0].word == L"nodeseek" && entries[0].count == 5,
           "persisted custom word filtered on reload");
-    PendingLearning custom;
-    custom.stage(L"nodeseek", L"nodeseek");
-    check(custom.confirm(L"nodeseek", L" ").has_value(), "confirmed custom word lost");
-    PendingLearning pending;
-    for (const auto* suffix : {L"", L"@", L"_", L"123", L"  ", L"\t", L".com"}) {
-        pending.stage(L"hello", L"hello");
-        check(!pending.confirm(L"hello", suffix), "English identifier fragment learned");
-    }
-    pending.stage(L"hello", L"hello");
-    check(pending.confirm(L"hello", L" ").has_value(), "confirmed English word lost");
-    check(!pending.confirm(L"hello", L" "), "commit learned twice");
-    for (const auto* replacement : {L"hell", L"", L"world", L"helloworld"}) {
-        pending.stage(L"hello", L"hello");
-        check(!pending.confirm(replacement, L" "), "deleted/replaced commit learned");
-    }
-    pending.stage(L"nihao", L"你好");
-    check(pending.confirm(L"你好", L"").has_value(), "adjacent Chinese word rejected");
-    pending.stage(L"huanyingcanyuruanjianceshi", L"欢迎参与软件测试", true);
-    auto long_pick = pending.confirm(L"欢迎参与软件测试", L"");
-    check(long_pick && long_pick->correction && long_pick->text.size() > 4,
-          "correction metadata or full selected phrase lost");
-    pending.stage(L"nihao", L"你好", true);
-    check(pending.confirm(L"你好", L"，").has_value(), "valid CJK punctuation boundary lost");
-    pending.stage(L"nihao", L"你好", true);
-    check(pending.confirm(L"你好", L"， ").has_value(), "valid two-char CJK punctuation+space boundary lost");
-    pending.stage(L"nihao", L"你好", true);
-    check(pending.confirm(L"你好", L"……").has_value(), "valid CJK ellipsis boundary lost");
-    pending.stage(L"nihao", L"你好", true);
-    check(!pending.confirm(L"你好", L"..."), "over-long three-char boundary accepted");
-    pending.stage(L"nihao", L"你好", true);
-    check(!pending.confirm(L"你好", L".a"), "continued identifier-like boundary accepted");
     check(is_correction_pick(true, false, false), "segmented pick must count as a correction");
     check(is_correction_pick(false, false, true), "non-top1 pick must count as a correction");
     check(!is_correction_pick(false, false, false), "plain top1 pick misclassified as correction");
-    pending.stage(L"nihao", L"你好", true);
-    pending.discard(); // same-context real backspace, delete or undo
-    check(!pending.confirm(L"你好", L""), "undone explicit correction was learned");
-    pending.stage(L"hello", L"hello");
-    pending.discard(); // focus, shutdown, privacy or a clear-generation change
-    check(!pending.confirm(L"hello", L" "), "discarded word resurrected");
     std::puts(failures ? "FAIL learning privacy" : "PASS learning privacy");
     return failures ? 1 : 0;
 }

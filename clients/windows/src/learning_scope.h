@@ -26,7 +26,13 @@ inline ScopeRead scope_value_status(HRESULT hr, const VARIANT& value, bool colla
     return ScopeRead::Unavailable;
 }
 
-inline constexpr wchar_t kExtendedLearningSetting[] = L"ExtendedLearning";
+// Inverted DWORD under HKCU\Software\Lexora\Alpha: 0 (or absent) = full-scenario
+// learning enabled by default; non-zero = explicitly disabled by the user.
+inline constexpr wchar_t kLearningOffSetting[] = L"LearningOff";
+
+inline bool is_learning_enabled(DWORD learning_off) {
+    return learning_off == 0;
+}
 
 inline bool is_password_scope(InputScope scope) {
     switch (scope) {
@@ -49,13 +55,12 @@ struct InputScopePolicy {
     bool password = false;
 
     void add(InputScope scope) {
+        if (is_password_scope(scope)) {
+            sensitive = true;
+            password = true;
+            return;
+        }
         switch (scope) {
-            case IS_DEFAULT:
-            case IS_TEXT:
-            case IS_CHINESE_HALFWIDTH:
-            case IS_CHINESE_FULLWIDTH:
-                text = true;
-                break;
             case IS_CHAT:
             case IS_CHAT_WITHOUT_EMOJI:
             case IS_SEARCH:
@@ -66,10 +71,11 @@ struct InputScopePolicy {
                 private_text = true;
                 break;
             default:
-                // Unknown values explicitly provided by the host are not the
-                // same as no label. Retain fail-closed handling for those.
-                sensitive = true;
-                password = password || is_password_scope(scope);
+                // Full-scenario mode: every non-password/non-PIN input box
+                // (ordinary text, browser URL/search bars, chat, IDE, terminal,
+                // forms, etc.) allows Chinese composition and learning; word-shape
+                // filtering still rejects digits/OTPs, URLs, emails, and secrets.
+                text = true;
                 break;
         }
     }
@@ -82,19 +88,11 @@ struct InputScopePolicy {
     }
 };
 
-inline FieldLearning field_learning(FieldKind kind, bool extended) {
-    switch (kind) {
-        case FieldKind::NormalText:
-            return FieldLearning::Normal;
-        case FieldKind::ChatOrSearch:
-        case FieldKind::Unclassified:
-        case FieldKind::Unavailable:
-            return extended ? FieldLearning::Normal : FieldLearning::Blocked;
-        case FieldKind::PrivateText:
-        case FieldKind::Sensitive:
-            return FieldLearning::Blocked;
-    }
-    return FieldLearning::Blocked;
+// Full-scenario learning policy: strictly exclude only Password / PIN /
+// keyboard-disabled sensitive fields. Manual Privacy Mode and the master
+// learning switch are enforced separately in permits_learning() and Tip.
+inline FieldLearning field_learning(FieldKind kind) {
+    return kind == FieldKind::Sensitive ? FieldLearning::Blocked : FieldLearning::Normal;
 }
 
 inline uint32_t core_scope(FieldKind kind, FieldLearning policy) {
