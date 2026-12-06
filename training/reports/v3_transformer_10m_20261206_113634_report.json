@@ -1,0 +1,99 @@
+{
+  "run_id": "v3_transformer_10m_20261206_113634",
+  "args": {
+    "arch": "transformer",
+    "vocab_size": 6000,
+    "hidden_dim": 384,
+    "num_layers": 6,
+    "num_heads": 8,
+    "seq_len": 64,
+    "batch_size": 256,
+    "max_steps": 3000,
+    "eval_every": 1000,
+    "patience": 4,
+    "lr": 0.0018,
+    "homo_weight": 0.35,
+    "homo_batch": 96,
+    "afaf_max_docs": 160000,
+    "wiki_max_docs": 150000,
+    "seed": 42,
+    "work_dir": "/content/lexora_work",
+    "out_dir": "/content/lexora_out",
+    "holdout": "/content/holdout_v3.txt",
+    "git_sha": "c5961ad",
+    "run_id": "v3_transformer_10m_20261206_113634",
+    "save_teacher": false,
+    "teacher_ckpt": "",
+    "kd_alpha": 0.3
+  },
+  "gpu_name": "Tesla T4",
+  "param_count": 11186928,
+  "data_stats": {
+    "doc_counts": {
+      "afaf_train": 144105,
+      "afaf_val": 4792,
+      "rz_train": 2219,
+      "wiki_train": 135016,
+      "wiki_val": 4536
+    },
+    "train_paragraphs": 1967138,
+    "val_paragraphs": 65513,
+    "train_tokens": 166547187,
+    "val_tokens": 1500046,
+    "train_homo_examples": 180000,
+    "val_homo_examples": 6000,
+    "vocab_size": 6000,
+    "leaked_dropped": 143741,
+    "unigram_count": 35000,
+    "bigram_count": 32310,
+    "prep_seconds": 208.8
+  },
+  "best_step": 3000,
+  "best_val_ppl": 12.7244,
+  "best_val_homo_pct": 97.28,
+  "val_ppl_fp32": 12.7244,
+  "val_ppl_int8": 12.726,
+  "val_homo_fp32_pct": 97.28,
+  "val_homo_int8_pct": 97.28,
+  "quantization_stats": {
+    "mean_rel_l2_error": 0.0074741170555353165
+  },
+  "tokens_processed": 49152000,
+  "train_seconds": 2154.36,
+  "avg_tokens_per_sec": 22815.1,
+  "vram_peak_mb": 4070.7,
+  "export": {
+    "path": "/content/lexora_out/v3_transformer_10m_20261206_113634.lxmd",
+    "file_bytes": 12575094,
+    "sha256": "82ecc415202d7ef4d50555102d1d8d5812967cd2e068b18a37393e164c495ed4"
+  },
+  "history": [
+    {
+      "step": 1000,
+      "train_ce": 4.076,
+      "val_ppl": 21.204,
+      "val_homo_top1": 94.65,
+      "tokens_per_sec": 23190.4,
+      "elapsed_sec": 706.5,
+      "vram_peak_mb": 4070.7
+    },
+    {
+      "step": 2000,
+      "train_ce": 3.5552,
+      "val_ppl": 14.465,
+      "val_homo_top1": 97.15,
+      "tokens_per_sec": 23200.6,
+      "elapsed_sec": 1412.4,
+      "vram_peak_mb": 4070.7
+    },
+    {
+      "step": 3000,
+      "train_ce": 3.3844,
+      "val_ppl": 12.724,
+      "val_homo_top1": 97.28,
+      "tokens_per_sec": 23199.4,
+      "elapsed_sec": 2118.7,
+      "vram_peak_mb": 4070.7
+    }
+  ]
+}

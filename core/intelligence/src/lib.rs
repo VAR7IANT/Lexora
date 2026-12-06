@@ -344,14 +344,22 @@ impl IntelligencePipeline {
         // tail as every syllable it can start, so its candidates are full readings, not garble.
         let is_prefix_py = !is_exact_py && is_pinyin_with_partial_tail(&compact);
         let is_jp = is_jianpin_like(&compact);
+        let is_pure_jp = !is_exact_py
+            && (2..=6).contains(&compact.len())
+            && compact.bytes().all(|b| {
+                b.is_ascii_lowercase() && !matches!(b, b'a' | b'e' | b'i' | b'o' | b'u' | b'v')
+            })
+            && native_candidates
+                .first()
+                .is_some_and(|c| c.chars().count() == compact.len());
         let is_mixed_jp = !is_exact_py
-            && !is_jp
+            && !is_pure_jp
             && mixed_jianpin_segments(&compact).is_some_and(|segs| {
                 native_candidates
                     .first()
                     .is_some_and(|c| c.chars().count() == segs)
             });
-        let native_exact = is_exact_py || is_mixed_jp || is_prefix_py;
+        let native_exact = is_exact_py || is_pure_jp || is_mixed_jp || is_prefix_py;
         for (rank, text) in native_candidates.iter().enumerate() {
             let base_prior = 9.0 - (rank as f32 * 0.15).min(4.0);
             let lexicon_prior = if let Some(bundle) = self
@@ -466,6 +474,7 @@ impl IntelligencePipeline {
                 .iter()
                 .any(|m| m.exact_pinyin);
         let should_correct = !produced_mixed
+            && !is_pure_jp
             && !is_mixed_jp
             && detect_protected_entity(raw).is_none()
             && canonical_english(&compact).is_none()
@@ -555,52 +564,9 @@ impl IntelligencePipeline {
             }
         }
 
-        // 6b. Long-sentence neural homophone recall & bidirectional context refinement
-        // Adaptive guard: on low-spec CPUs whose EMA neural time exceeds 120% of budget, skip
-        // multi-window refinement while keeping primary homophone scoring & native Rime intact.
+        // 6b. Low-spec CPU throttle check (used below to trim homophone scoring on slow CPUs)
         let low_spec_throttle =
             self.ema_neural_us > (self.config.inference_budget_us as f32 * 1.20);
-        if self.config.context_rerank
-            && self.config.neural_model
-            && is_exact_py
-            && !produced_mixed
-            && !low_spec_throttle
-            && (12..=72).contains(&compact.len())
-        {
-            if let (Some(bundle), Some(base_sent)) = (&self.model, native_candidates.first()) {
-                let t_ref = Instant::now();
-                if let Some(refined) = refine_long_sentence(
-                    &compact,
-                    base_sent,
-                    bundle,
-                    Duration::from_micros(self.config.inference_budget_us.clamp(2_000, 6_000)),
-                    &mut lookup_rime_alt,
-                ) {
-                    pool.push(RankableCandidate {
-                        text: refined,
-                        origin: CandidateOrigin::DomainOrJianpin,
-                        rime_rank: Some(0),
-                        lexicon_prior: 11.8,
-                        pinyin_match: 1.15,
-                        completeness: 1.0,
-                        context_lm_score: 2.5,
-                        bigram_score: 0.0,
-                        domain_boost: 0.5,
-                        personal_score: 0.0,
-                        recency_score: 0.0,
-                        correction_confidence: 1.0,
-                        mixed_confidence: 0.0,
-                        length_feature: 1.0,
-                    });
-                }
-                let us = t_ref.elapsed().as_micros() as f32;
-                self.ema_neural_us = if self.ema_neural_us == 0.0 {
-                    us
-                } else {
-                    self.ema_neural_us * 0.85 + us * 0.15
-                };
-            }
-        }
 
         // 7. Contextual Neural LM scoring + Bigram PMI + Personalization
         // Apply bigram PMI and personalization first, then pre-rank to pick top-8 candidates
@@ -804,104 +770,6 @@ impl IntelligencePipeline {
             limit,
         )
     }
-}
-
-fn refine_long_sentence<F>(
-    compact_pinyin: &str,
-    base_sentence: &str,
-    bundle: &LoadedModelBundle,
-    budget: Duration,
-    lookup_rime_alt: &mut F,
-) -> Option<String>
-where
-    F: FnMut(&str, usize) -> Vec<String>,
-{
-    let lm = bundle.context_lm.as_ref()?;
-    let syls = segment_pinyin(compact_pinyin)?;
-    let mut chars: Vec<char> = base_sentence.chars().collect();
-    if !(6..=20).contains(&syls.len()) || chars.len() != syls.len() {
-        return None;
-    }
-    let start = std::time::Instant::now();
-    let n = syls.len();
-    let mut changed = false;
-
-    // Inspect trailing 2-syllable phrase plus 1 interior 2-syllable window (single forward pass for GRU!)
-    let mut positions: Vec<usize> = Vec::with_capacity(2);
-    positions.push(n - 2);
-    if n >= 6 {
-        positions.push((n / 2).saturating_sub(1).max(2).min(n - 4));
-    }
-
-    let max_pos = positions.iter().copied().max().unwrap_or(0);
-    let gru_states = match lm {
-        ContextLm::Gru(gru) => Some(gru.encode_incremental_states(&chars, max_pos)),
-        ContextLm::Transformer(_) => None,
-    };
-
-    for pos in positions {
-        if start.elapsed() > budget {
-            break;
-        }
-        let span_py = format!("{}{}", syls[pos], syls[pos + 1]);
-        let orig_pair: String = chars[pos..pos + 2].iter().collect();
-        let alts: Vec<String> = lookup_rime_alt(&span_py, 3)
-            .into_iter()
-            .filter(|w| {
-                w.chars().count() == 2
-                    && w != &orig_pair
-                    && bundle
-                        .bigram
-                        .unigram_logp
-                        .get(w)
-                        .is_none_or(|&lp| lp > -12.0)
-            })
-            .take(2)
-            .collect();
-        if alts.is_empty() {
-            continue;
-        }
-        let right_end = (pos + 4).min(n);
-        let right_ctx: String = chars[pos + 2..right_end].iter().collect();
-
-        let mut probes: Vec<String> = Vec::with_capacity(alts.len() + 1);
-        probes.push(format!("{orig_pair}{right_ctx}"));
-        for alt in &alts {
-            probes.push(format!("{alt}{right_ctx}"));
-        }
-        let probe_refs: Vec<&str> = probes.iter().map(String::as_str).collect();
-        let scores = match (lm, &gru_states) {
-            (ContextLm::Gru(gru), Some(snaps)) if pos < snaps.len() => {
-                let prefix = gru.prefix_from_states(snaps[pos].clone());
-                gru.score_candidates(&prefix, &probe_refs, budget)
-            }
-            _ => {
-                let left_ctx: String = chars[..pos].iter().collect();
-                let prefix = lm.encode_prefix(&left_ctx);
-                lm.score_candidates(&prefix, &probe_refs, budget)
-            }
-        };
-        let base_sc = scores[0];
-        let mut best_idx = 0usize;
-        let mut best_sc = base_sc;
-        for (i, &sc) in scores.iter().enumerate().skip(1) {
-            if sc > best_sc {
-                best_sc = sc;
-                best_idx = i;
-            }
-        }
-        // Require a strong log-prob margin so we only fix genuine contextual errors
-        if best_idx > 0 && (best_sc - base_sc) >= 0.42 {
-            let winner: Vec<char> = alts[best_idx - 1].chars().collect();
-            if winner.len() == 2 {
-                chars[pos] = winner[0];
-                chars[pos + 1] = winner[1];
-                changed = true;
-            }
-        }
-    }
-
-    changed.then(|| chars.into_iter().collect())
 }
 
 fn compose_mixed_plan<F>(

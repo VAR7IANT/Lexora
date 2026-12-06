@@ -232,7 +232,7 @@ def run_one_remote_model(
     run_cmd(["colab", "exec", "-s", session, "--timeout", "120", "-f", str(launch_script)], timeout=150)
 
     t0 = time.time()
-    max_sec = 3600
+    max_sec = 7200
     consec_timeouts = 0
     while True:
         time.sleep(35)
@@ -305,7 +305,7 @@ def main() -> None:
     for gpu in ["L4", "A100", "T4"]:
         print(f"[v3-suite] Requesting GPU={gpu} (session={session})...", flush=True)
         try:
-            run_cmd(["colab", "new", "-s", session, "--gpu", gpu], timeout=80)
+            run_cmd(["colab", "new", "-s", session, "--gpu", gpu], timeout=150)
             chosen_gpu = gpu
             break
         except Exception as exc:

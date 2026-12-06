@@ -166,7 +166,67 @@
       "end_balance_cu": null,
       "observed_cu_delta": null,
       "session_cleaned": false
+    },
+    {
+      "run_id": "v3_gru_10m_20261206_113634",
+      "stage": "v3_gru_10m",
+      "gpu_type": "T4",
+      "status": "completed",
+      "start_time_utc": "2026-12-06T11:42:41Z",
+      "end_time_utc": "2026-12-06T12:19:50Z",
+      "start_balance_cu": 196.73,
+      "end_balance_cu": 195.93,
+      "observed_cu_delta": 0.8,
+      "session_cleaned": true
+    },
+    {
+      "run_id": "v3_gru_15m_20261206_113634",
+      "stage": "v3_gru_15m",
+      "gpu_type": "T4",
+      "status": "completed",
+      "start_time_utc": "2026-12-06T12:19:53Z",
+      "end_time_utc": "2026-12-06T12:54:49Z",
+      "start_balance_cu": 195.93,
+      "end_balance_cu": 195.17,
+      "observed_cu_delta": 0.76,
+      "session_cleaned": true
+    },
+    {
+      "run_id": "v3_transformer_10m_20261206_113634",
+      "stage": "v3_transformer_10m",
+      "gpu_type": "T4",
+      "status": "running",
+      "start_time_utc": "2026-12-06T12:54:52Z",
+      "end_time_utc": null,
+      "start_balance_cu": 195.17,
+      "end_balance_cu": null,
+      "observed_cu_delta": null,
+      "session_cleaned": true
+    },
+    {
+      "run_id": "v3_gru_6m_kd_20261206_113634",
+      "stage": "v3_gru_6m_kd",
+      "gpu_type": "T4",
+      "status": "completed",
+      "start_time_utc": "2026-12-06T13:08:38Z",
+      "end_time_utc": "2026-12-06T14:04:24Z",
+      "start_balance_cu": 194.95,
+      "end_balance_cu": 193.73,
+      "observed_cu_delta": 1.22,
+      "session_cleaned": true
+    },
+    {
+      "run_id": "v3_transformer_10m_20261206_113634",
+      "stage": "v3_transformer_10m",
+      "gpu_type": "T4",
+      "status": "completed",
+      "start_time_utc": "2026-12-06T14:04:27Z",
+      "end_time_utc": "2026-12-06T14:40:48Z",
+      "start_balance_cu": 193.62,
+      "end_balance_cu": 192.85,
+      "observed_cu_delta": 0.77,
+      "session_cleaned": true
     }
   ],
-  "updated_at_utc": "2026-12-05T11:03:43Z"
+  "updated_at_utc": "2026-12-06T14:40:55Z"
 }

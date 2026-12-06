@@ -1,8 +1,14 @@
 # 开发进度与已知问题
 
-最后更新：2026-12-05
+最后更新：2026-12-06
 
 图例：✅ 已完成并有自动化测试 · 🟡 部分完成 · ⬜ 未开始 · ❓ 已编写但**未验证**（缺少真实设备、证书或运行环境）
+
+## 2026-12-06 多规模神经模型消融与简拼管线修复（分支 `feat/neural-multiscale-v3`）
+
+- ✅ **5 组多规模 Colab Pro 训练全部收官**：完成 `v3_gru_6m`（5.11M）、`v3_gru_10m`（7.81M）、`v3_gru_15m`（11.23M 教师）、`v3_gru_6m_kd`（5.11M 知识蒸馏学生）与 `v3_transformer_10m`（11.19M）全套 INT8 训练与导出，全部 GPU 会话已释放（结余 `192.85 CU`，阶段总耗 `5.34 CU` / 上限 `20 CU`）。
+- ✅ **9 组同条件消融与帕累托最优模型 `lexora-context-lm-v3`（`v3_gru_6m_kd`，6.08 MiB INT8）**：10,569 条全量评测中，困难同音对 `homophone_context.tsv` 从 `57.9%` 跃升至 **`70.2%` (`40/57`, MRR `0.813`)**，1,200 同音词 **`94.4%`**，10k 总首选率 **`66.0%`**，同时成为唯一兼顾 `70.2%` 同音消歧与 10k 热态 **`P95 ≤ 10 ms`（`9.87 ms`）** 的模型，低配单 E-core P95 **`12.64 ms`**（全系列最快），峰值内存 **`31.77 MiB`**（详见 [models/manifests/lexora-context-lm-v3.json](../models/manifests/lexora-context-lm-v3.json) 与 [training/reports/v3-ablation-report.md](../training/reports/v3-ablation-report.md)）。
+- ✅ **简拼与混合简拼排序管线修复**：修复 `core/intelligence/src/pinyin.rs` 尾声母混合简拼切分与 `lib.rs` 死代码分支并移除破坏词边界的 2 字盲拼接器，`简拼与混合简拼`（800 条）Top-1 由 `22.9%` 升至 **`53.9%`**（Top-5 `87.8%`），不回归 Codex Alpha.4–Alpha.7 英文学习与 `c_abi.rs` 全部测试。
 
 ## 2026-12-05 v0.1.0-alpha.3 第三版内测交付（分支 `feat/v0.1.0-alpha.3`）
 

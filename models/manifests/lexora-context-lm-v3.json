@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "model_id": "lexora-context-lm-v3",
+  "version": "0.1.0-multiscale-v3",
+  "status": "recommended_pareto_optimal",
+  "architecture": "INT8 Row-Quantized 2-Layer GRU Context LM (dim=448, layers=2, vocab=6000, 5.11M params, Knowledge-Distilled from 11.23M 3-Layer GRU Teacher) + Colloquial PMI Bigram Table (35,000 unigrams / 32,310 bigrams)",
+  "format": "LXMD v1 (fixed-operator pure Rust, #![forbid(unsafe_code)], zero runtime scripts)",
+  "artifact": {
+    "filename": "v3_gru_6m_kd_20261206_113634.lxmd",
+    "bytes": 6373928,
+    "size_mib": 6.08,
+    "sha256": "da784f6ec3d0164a9e294d0a18ba15c63826fef43ece3015995348f564ab26bf"
+  },
+  "training": {
+    "run_id": "v3_gru_6m_kd_20261206_113634",
+    "teacher_run_id": "v3_gru_15m_20261206_113634",
+    "distillation": {
+      "method": "logit_kl_divergence",
+      "kd_alpha": 0.3,
+      "temperature": 2.0
+    },
+    "gpu": "NVIDIA Tesla T4 (Google Colab Pro)",
+    "steps": 7000,
+    "tokens_processed": 172032000,
+    "train_seconds": 3319.76,
+    "observed_cu_delta": 1.22,
+    "seed": 42,
+    "corpora": [
+      "Mxode/Chinese-Instruct chinese_qa_afaf.jsonl (CC BY-SA 4.0, pinned 1576ffc1e0b2)",
+      "hfl/ruozhiba_gpt4 ruozhiba_qa2449_gpt4o.json (Apache-2.0, pinned c581c5753c39)",
+      "pleisto/wikipedia-cn-20230720-filtered (CC BY-SA 4.0)",
+      "fxsjy/jieba dict.txt (MIT)",
+      "mozillazg/phrase-pinyin-data large_pinyin.txt (MIT, pinned 99b9fa87503f6598)"
+    ],
+    "holdout_leaked_paragraphs_dropped": 143741,
+    "val_ppl_fp32": 11.9871,
+    "val_ppl_int8": 11.988,
+    "val_homo_top1_fp32_pct": 97.7,
+    "val_homo_top1_int8_pct": 97.67,
+    "int8_mean_rel_l2_error": 0.008042
+  },
+  "verified_metrics": {
+    "v3_large_10088_overall_top1_pct": 66.0,
+    "v3_large_10088_overall_ci95_pct": [64.9, 67.0],
+    "v3_large_10088_homophone_top1_pct": 94.4,
+    "v3_large_10088_homophone_ci95_pct": [93.0, 95.6],
+    "v3_large_10088_jianpin_top1_pct": 53.9,
+    "v3_large_10088_jianpin_top5_pct": 87.8,
+    "v3_large_10088_next_word_top1_pct": 19.5,
+    "v3_large_10088_next_word_top5_pct": 29.2,
+    "v3_large_10088_protected_pct": 100.0,
+    "v3_large_10088_personalization_pct": 100.0,
+    "v3_large_10088_adversarial_survival_pct": 100.0,
+    "v3_large_10088_p50_ms": 0.935,
+    "v3_large_10088_p95_ms": 9.871,
+    "legacy_homophone_context_57_top1_pct": 70.2,
+    "legacy_homophone_context_57_top3_pct": 91.2,
+    "legacy_homophone_context_57_top5_pct": 94.7,
+    "legacy_homophone_context_57_mrr": 0.813,
+    "legacy_next_word_top1_pct": 100.0,
+    "legacy_protected_pct": 100.0,
+    "legacy_comprehensive_top1_pct": 91.4,
+    "legacy_alpha_top1_pct": 90.7,
+    "cpu_high_perf_comprehensive_p50_ms": 0.73,
+    "cpu_high_perf_comprehensive_p95_ms": 8.61,
+    "cpu_low_spec_ecore_p50_ms": 0.952,
+    "cpu_low_spec_ecore_p95_ms": 12.639,
+    "peak_working_set_rss_mib": 31.77
+  },
+  "privacy_and_safety": {
+    "offline_only": true,
+    "mandatory_sha256_enforced": true,
+    "auto_fallback_to_native_rime": true,
+    "private_user_data_uploaded": false
+  },
+  "license_notice": "Weights trained exclusively on open-licensed corpora (CC BY-SA 4.0 / Apache-2.0 / MIT); see training/datasets/LICENSES.md."
+}

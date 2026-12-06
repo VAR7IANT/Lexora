@@ -4,6 +4,11 @@
 
 ## [未发布]
 
+### 算法与离线神经模型（`feat/neural-multiscale-v3`）
+
+- 完成 5 组多规模离线模型（6M/10M/15M GRU、6M 知识蒸馏 GRU、10M Transformer）的 Google Colab Pro 训练、INT8 量化与 9 组同条件 10,569 条独立消融评测，新增帕累托最优模型清单 `models/manifests/lexora-context-lm-v3.json`（`v3_gru_6m_kd`，6.08 MiB INT8，困难同音对 `homophone_context.tsv` `57.9% → 70.2%` / MRR `0.813`，1.2k 同音词 `94.4%`，10k 热态 P95 `9.87 ms`，低配单 E-core P95 `12.64 ms`，峰值内存 `31.77 MiB`）。
+- 修复 `core/intelligence` 混合简拼死代码与尾声母切分，并移除跨词边界误改写长句的 `refine_long_sentence`：`简拼与混合简拼`（800 条）Top-1 由 `22.9%` 提升至 `53.9%`（Top-5 `87.8%`），10k `v3_large` 总首选率由 `63.3%` 提升至 `66.0%`。
+
 ## [0.1.0-alpha.7] - 2026-12-06（内测第七版）
 
 - Windows 新增「扩展学习范围」（默认关闭）。在「隐私与学习」同时开启「允许学习词频」后，聊天、搜索、未标注及无法识别类型的输入框都按普通文本框学习。
