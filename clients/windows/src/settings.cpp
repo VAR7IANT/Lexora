@@ -387,22 +387,20 @@ void build_model(Ui& ui) {
             L"输入法核心不含任何联网代码。开启学习后，词频与学习日志仅以 Windows DPAPI 加密保存在本机，随时可一键清空。");
     r = add_row(ui, kPrivacy, RowKind::Setting, L"隐私模式", L"暂停词频学习和个性化排序，候选窗显示盾牌标记");
     add_toggle(ui, r, L"Private");
-    r = add_row(ui, kPrivacy, RowKind::Setting, L"允许学习词频", L"默认关闭，词频只存本机。可在下方扩大允许学习的输入框");
-    add_toggle(ui, r, L"Learning");
-    r = add_row(ui, kPrivacy, RowKind::Setting, L"扩展学习范围",
-                L"默认关闭。开启后，聊天、搜索及无法识别类型的框按普通文本学习。");
-    add_toggle(ui, r, lexora_learning::kExtendedLearningSetting);
-    r = add_row(ui, kPrivacy, RowKind::Tags, L"这些输入框里始终停用中文组字",
-                L"仅能保护应用正确标注的敏感框。输入敏感内容前，请开启隐私模式。");
-    static const wchar_t* const kTags[] = {L"密码", L"PIN", L"数字", L"网址", L"邮箱", L"电话"};
+    r = add_row(ui, kPrivacy, RowKind::Setting, L"允许学习词频（全场景）",
+                L"默认开启，所有非密码/PIN 输入框上屏即学，撤销时可回滚本次增量，仅以 DPAPI 加密存本机");
+    add_toggle(ui, r, lexora_learning::kLearningOffSetting, true);
+    r = add_row(ui, kPrivacy, RowKind::Tags, L"这些输入框里始终停用中文组字与学习",
+                L"仅排除应用标记的密码与 PIN 框；需要临时暂停学习时请开启上方「隐私模式」。");
+    static const wchar_t* const kTags[] = {L"密码", L"PIN"};
     for (const wchar_t* tag : kTags) ui.rows[r].items.emplace_back(tag);
     r = add_row(ui, kPrivacy, RowKind::Setting, L"清除学习数据", L"清空本机加密学习日志与已记录词频，无法撤销");
     add_push(ui, r, L"清除…", Kind::Danger, Action::Clear, true);
 
     // 学习进度与学习日志
     add_row(ui, kLearning, RowKind::LearnOverview, L"学习概览",
-            L"支持中文和自定义英文词（如 nodeseek），自动忽略输入后立刻删除的误打词 · DPAPI 加密");
-    r = add_row(ui, kLearning, RowKind::Setting, L"学习日志", L"按最近学习时间排序，展示已学词条与了解程度");
+            L"全场景支持中文和自定义英文词（如 nodeseek），成功上屏立即学习，撤销时回滚本次增量 · DPAPI 加密");
+    r = add_row(ui, kLearning, RowKind::Setting, L"学习日志", L"自动按最近学习时间排序，刚学过的词移到顶部");
     add_push(ui, r, L"刷新", Kind::Push, Action::RefreshLog, true);
     add_push(ui, r, L"清空…", Kind::Danger, Action::Clear, true);
     add_row(ui, kLearning, RowKind::LearnLog, L"最近学到的词条");
@@ -925,11 +923,12 @@ void paint(Ui& ui, HDC target) {
 
     // Status panel dots
     const bool privacy = read_setting(L"Private") != 0;
-    const bool learning = read_setting(L"Learning") != 0 && !privacy;
+    const bool learning =
+        lexora_learning::is_learning_enabled(read_setting(lexora_learning::kLearningOffSetting)) && !privacy;
     const StatusLine lines[] = {
         {L"完全离线，无网络连接", true},
         {privacy ? L"隐私模式：开启" : L"隐私模式：关闭", privacy},
-        {learning ? L"词频学习：开启" : L"词频学习：关闭", learning},
+        {learning ? L"全场景学习：开启" : L"全场景学习：关闭", learning},
         {L"同步：未接入", false},
     };
     const int sx = static_cast<int>(ui.status_panel.left) + s(12);
@@ -1138,17 +1137,18 @@ void paint(Ui& ui, HDC target) {
                 const int right = static_cast<int>(rc.right) - s(18);
                 if (!ui.learning.storage_available || ui.learning.entries.empty()) {
                     const bool priv = read_setting(L"Private") != 0;
-                    const bool learn_on = read_setting(L"Learning") != 0;
+                    const bool learn_on =
+                        lexora_learning::is_learning_enabled(read_setting(lexora_learning::kLearningOffSetting));
                     const std::wstring empty_title =
                         !ui.learning.storage_available ? L"学习记录暂无法读取"
                         : priv ? L"隐私模式已开启，已暂停记录学习日志"
                              : (learn_on ? L"还没有学习记录" : L"词频学习当前已关闭");
                     const std::wstring empty_sub =
                         !ui.learning.storage_available ? L"未修改或清空本机学习数据。可以稍后刷新。"
-                        : priv ? L"关闭隐私模式后，在普通文本输入框中选词上屏会自动记录词条与了解程度。"
+                        : priv ? L"关闭隐私模式后，在非密码/PIN 输入框选词上屏会立即加密记录词条与了解程度。"
                              : (learn_on
-                                    ? L"在允许学习的输入框里选词、上屏并确认后，这里会展示词条、选用次数与了解程度。"
-                                    : L"请在「隐私与学习」中开启「允许学习词频」；开启后只在允许学习的输入框中加密记录。");
+                                    ? L"在任意非密码/PIN 输入框里选词上屏后，这里会实时展示词条、选用次数与了解程度。"
+                                    : L"请在「隐私与学习」中开启「允许学习词频（全场景）」。");
                     draw_line_text(dc, ui.heading, c.text, empty_title,
                                    RECT{left, rc.top + s(24), right, rc.top + s(50)}, DT_CENTER);
                     draw_wrapped(dc, ui.sub, c.sub, empty_sub,
@@ -1489,6 +1489,20 @@ LRESULT CALLBACK settings_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
             update_names(*ui);
             SendMessageW(window, WM_CHANGEUISTATE, MAKEWPARAM(UIS_SET, UISF_HIDEFOCUS | UISF_HIDEACCEL), 0);
             fit_window(*ui);
+            SetTimer(window, 1, 500, nullptr);
+            return 0;
+        case WM_TIMER:
+            if (ui && wp == 1 && ui->page == kLearning && !IsIconic(window)) {
+                const auto revision = lexora_learning::detail::query_revision();
+                if (revision && revision != ui->learning.revision) {
+                    auto updated = lexora_learning::load_summary();
+                    if (updated.storage_available) {
+                        ui->learning = std::move(updated);
+                        layout(*ui);
+                        refresh(*ui);
+                    }
+                }
+            }
             return 0;
         case WM_UPDATEUISTATE:
             if (ui && (HIWORD(wp) & UISF_HIDEFOCUS)) {
