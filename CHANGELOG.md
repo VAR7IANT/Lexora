@@ -4,10 +4,20 @@
 
 ## [未发布]
 
-### 算法与离线神经模型（`feat/neural-multiscale-v3`）
+## [0.1.0-alpha.9] - 2026-12-06（内测第九版）
 
-- 完成 5 组多规模离线模型（6M/10M/15M GRU、6M 知识蒸馏 GRU、10M Transformer）的 Google Colab Pro 训练、INT8 量化与 9 组同条件 10,569 条独立消融评测，新增帕累托最优模型清单 `models/manifests/lexora-context-lm-v3.json`（`v3_gru_6m_kd`，6.08 MiB INT8，困难同音对 `homophone_context.tsv` `57.9% → 70.2%` / MRR `0.813`，1.2k 同音词 `94.4%`，10k 热态 P95 `9.87 ms`，低配单 E-core P95 `12.64 ms`，峰值内存 `31.77 MiB`）。
+> 说明：因 GitHub 已存在指向草稿 PR #30 的 `v0.1.0-alpha.8` 预发布标签，本次合并主线内测发布直接采用 `v0.1.0-alpha.9` 以保证标签不可变并支持从 Alpha.3–Alpha.8 平滑升级。
+
+### 算法与离线神经模型
+
+- 完成 5 组多规模离线模型（6M/10M/15M GRU、6M 知识蒸馏 GRU、10M Transformer）的 Google Colab Pro 训练、INT8 量化与 9 组同条件 10,569 条独立消融评测，切换默认离线模型为帕累托最优 `models/manifests/lexora-context-lm-v3.json`（`v3_gru_6m_kd`，6.08 MiB INT8，困难同音对 `homophone_context.tsv` `57.9% → 70.2%` / MRR `0.813`，1.2k 同音词 `94.4%`，10k 热态 P95 `9.87 ms`，低配单 E-core P95 `12.64 ms`，峰值内存 `31.77 MiB`）。
 - 修复 `core/intelligence` 混合简拼死代码与尾声母切分，并移除跨词边界误改写长句的 `refine_long_sentence`：`简拼与混合简拼`（800 条）Top-1 由 `22.9%` 提升至 `53.9%`（Top-5 `87.8%`），10k `v3_large` 总首选率由 `63.3%` 提升至 `66.0%`。
+
+### 学习与 Windows 桌面端
+
+- 修复较长已学短语劫持合法较短全拼（如 `ken` 不再被 `kenan → 柯南` 覆盖，`jin`/`fang`/`hen`/`yang`/`wohen` 同样受保护）；近期主动纠错权重在 30 分钟后改为平滑衰减（最长延续至 12 小时）并支持 2 次纠错形成持续偏好。
+- Windows TSF 在组字外按 `Enter` 发送聊天消息或提交搜索前自动确认未撤销的暂存学习；允许最多 2 字符中文标点/省略号边界；分段选词计为显式纠错；优化首次/跨进程词库快照重载与开发者模式未学习原因提示。
+- Windows 离线安装包（`Lexora-0.1.0-alpha.9-windows-x64.exe`）默认内置并强制校验 `lexora-context-lm-v3` 模型权重，并保留对显式传入 `lexora-context-lm-v2.lxmd` 的向后兼容。
 
 ## [0.1.0-alpha.7] - 2026-12-06（内测第七版）
 

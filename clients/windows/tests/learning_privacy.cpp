@@ -247,7 +247,16 @@ int wmain(int argc, wchar_t** argv) {
     pending.stage(L"nihao", L"你好", true);
     check(pending.confirm(L"你好", L"，").has_value(), "valid CJK punctuation boundary lost");
     pending.stage(L"nihao", L"你好", true);
+    check(pending.confirm(L"你好", L"， ").has_value(), "valid two-char CJK punctuation+space boundary lost");
+    pending.stage(L"nihao", L"你好", true);
+    check(pending.confirm(L"你好", L"……").has_value(), "valid CJK ellipsis boundary lost");
+    pending.stage(L"nihao", L"你好", true);
+    check(!pending.confirm(L"你好", L"..."), "over-long three-char boundary accepted");
+    pending.stage(L"nihao", L"你好", true);
     check(!pending.confirm(L"你好", L".a"), "continued identifier-like boundary accepted");
+    check(is_correction_pick(true, false, false), "segmented pick must count as a correction");
+    check(is_correction_pick(false, false, true), "non-top1 pick must count as a correction");
+    check(!is_correction_pick(false, false, false), "plain top1 pick misclassified as correction");
     pending.stage(L"nihao", L"你好", true);
     pending.discard(); // same-context real backspace, delete or undo
     check(!pending.confirm(L"你好", L""), "undone explicit correction was learned");

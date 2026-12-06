@@ -39,10 +39,18 @@ const wchar_t* learning_label(LearnState state) {
 // Give the host its undo/edit keystroke unchanged; only our staged suggestion
 // is discarded. Never learn or mutate the store in the TSF key probe.
 bool invalidates_pending_learning(WPARAM vk) {
-    if (vk == VK_BACK || vk == VK_DELETE || vk == VK_ESCAPE || vk == VK_TAB || vk == VK_RETURN)
+    if (vk == VK_BACK || vk == VK_DELETE || vk == VK_ESCAPE || vk == VK_TAB)
         return true;
     return GetKeyState(VK_CONTROL) < 0 &&
            (vk == 'Z' || vk == 'Y' || vk == 'A' || vk == 'X' || vk == 'V');
+}
+
+// Pressing Enter outside a composition (sending a chat message, submitting a
+// search, or ending a line) confirms the intact staged word before the host
+// receives the keystroke and clears/submits the field.
+bool confirms_pending_learning_on_enter(WPARAM vk) {
+    return vk == VK_RETURN && GetKeyState(VK_MENU) >= 0 &&
+           GetKeyState(VK_LWIN) >= 0 && GetKeyState(VK_RWIN) >= 0;
 }
 
 bool is_modifier_key(WPARAM key) {
@@ -219,8 +227,9 @@ FieldKind input_scope(ITfContext* context, TfEditCookie ec, bool* password = nul
 }
 
 FieldLearning read_field_learning(FieldKind kind) {
-    return lexora_learning::field_learning(kind,
-        read_setting(lexora_learning::kExtendedLearningSetting) != 0);
+    const bool extended = read_setting(L"Learning") != 0 &&
+                          read_setting(lexora_learning::kExtendedLearningSetting) != 0;
+    return lexora_learning::field_learning(kind, extended);
 }
 
 HRESULT clear_composition(ITfComposition* composition, TfEditCookie ec) {
@@ -344,7 +353,9 @@ public:
             return S_OK;
         }
         shift_tap_armed_ = false;
-        if (pending_learn_.active() && invalidates_pending_learning(vk)) {
+        if (pending_learn_.active() &&
+            (invalidates_pending_learning(vk) ||
+             (!composition_ && confirms_pending_learning_on_enter(vk)))) {
             *eaten = TRUE;  // Request the real event, which passes the key through.
             return S_OK;
         }
@@ -367,6 +378,18 @@ public:
         if (pending_learn_.active() && invalidates_pending_learning(vk)) {
             discard_pending_learn();
             if (!composition_) return S_OK;
+        }
+        if (pending_learn_.active() && !composition_ && confirms_pending_learning_on_enter(vk)) {
+            try {
+                const auto hr = request(context, client_, TF_ES_SYNC | TF_ES_READ, [&](TfEditCookie ec) {
+                    confirm_pending_on_enter(context, ec);
+                    return S_OK;
+                });
+                if (FAILED(hr)) discard_pending_learn();
+            } catch (...) {
+                discard_pending_learn();
+            }
+            return S_OK;  // Always pass Enter through to the host unchanged.
         }
         const auto key = map_key(vk);
         if (!key.kind && !composition_) return S_OK;
@@ -520,9 +543,10 @@ private:
         }
         try {
             ComPtr<ITfTextInputProcessorEx> guard(this);
+            const uint64_t generation = focus_generation_;
             request(top.Get(), client_, TF_ES_ASYNC | TF_ES_READ,
-                    [this, guard, top](TfEditCookie ec) {
-                        if (!session_ || composition_) return S_OK;
+                    [this, guard, top, generation](TfEditCookie ec) {
+                        if (!session_ || composition_ || generation != focus_generation_) return S_OK;
                         bool password = false;
                         field_kind_ = input_scope(top.Get(), ec, &password);
                         field_learning_ = read_field_learning(field_kind_);
@@ -599,6 +623,7 @@ private:
     }
 
     void cancel_focus() noexcept {
+        ++focus_generation_;
         shift_tap_armed_ = false;
         const bool discarded = pending_learn_.active();
         discard_pending_learn();
@@ -750,7 +775,8 @@ private:
         if (!caret || FAILED(caret->IsEmpty(ec, &collapsed)) || !collapsed ||
             FAILED(range->CompareEnd(ec, caret.Get(), TF_ANCHOR_START, &order)) || order > 0) return;
         // Read at most the longest valid word plus one character, and at most
-        // two boundary characters. Never fetch surrounding text or history.
+        // three boundary characters (enough to reject gaps longer than two).
+        // Never fetch surrounding text or history.
         constexpr ULONG kObservedLimit = static_cast<ULONG>(lexora_learning::kMaxEnglishChars + 1);
         wchar_t observed[kObservedLimit]{};
         ULONG length = 0;
@@ -758,9 +784,9 @@ private:
         ComPtr<ITfRange> suffix;
         if (FAILED(range->Clone(&suffix)) || FAILED(suffix->Collapse(ec, TF_ANCHOR_END)) ||
             FAILED(suffix->ShiftEndToRange(ec, caret.Get(), TF_ANCHOR_START))) return;
-        wchar_t boundary[2]{};
+        wchar_t boundary[3]{};
         ULONG boundary_length = 0;
-        if (FAILED(suffix->GetText(ec, 0, boundary, 2, &boundary_length))) return;
+        if (FAILED(suffix->GetText(ec, 0, boundary, 3, &boundary_length))) return;
         auto item = pending.confirm(std::wstring_view(observed, length),
                                     std::wstring_view(boundary, boundary_length));
         if (!item) return;
@@ -779,6 +805,24 @@ private:
             // concurrent writer; otherwise an evicted word could still rank.
             hydrate_learned_if_needed();
         }
+    }
+
+    void confirm_pending_on_enter(ITfContext* context, TfEditCookie ec) {
+        if (!pending_learn_.active()) return;
+        const auto kind = input_scope(context, ec);
+        const auto policy = read_field_learning(kind);
+        const auto field = lexora_learning::core_scope(kind, policy);
+        const bool privacy = read_setting(L"Private") != 0;
+        const DWORD clear = read_setting(L"ClearGeneration");
+        const bool learning = read_setting(L"Learning") != 0;
+        if (field != scope_ || kind != field_kind_ || policy != field_learning_ ||
+            privacy != private_ || clear != clear_generation_ ||
+            !learning || privacy || field != LEXORA_TEXT_FIELD) {
+            discard_pending_learn();
+            return;
+        }
+        hydrate_learned_if_needed();
+        confirm_pending_learn(context, ec);
     }
 
     void commit_for_english_punctuation(ITfContext* context, TfEditCookie ec, bool learning) {
@@ -906,7 +950,9 @@ private:
             const auto hr = text.empty() ? E_FAIL : replace(context, ec, text);
             if (SUCCEEDED(hr)) {
                 if (should_log && api_.lexora_record_learned_v2)
-                    queue_pending_learn(context, ec, learned_code, text, segment_correction_ || corrected_pick);
+                    queue_pending_learn(context, ec, learned_code, text,
+                                        lexora_learning::is_correction_pick(
+                                            segment_selected_, segment_correction_, corrected_pick));
                 else if (learning && !private_ && scope_ == LEXORA_TEXT_FIELD)
                     learn_state_ = LearnState::Unsupported;
                 unadvise_layout();
@@ -1117,8 +1163,10 @@ private:
                 }
                 model.dev_label += L"\n";
                 model.dev_label += learning_label(learn_state_);
-                if (field_kind_ == FieldKind::Unclassified || field_kind_ == FieldKind::Unavailable)
+                if (field_kind_ != FieldKind::NormalText)
                     model.dev_label += L"\n扩展学习：按普通文本框处理";
+            } else if (read_setting(L"Learning") == 0) {
+                model.dev_label += L"\n未学习：学习开关已关";
             } else if (field_kind_ == FieldKind::PrivateText) {
                 model.dev_label += L"\n未学习：应用已标记为私密";
             } else if (field_kind_ == FieldKind::Unavailable) {
@@ -1172,6 +1220,7 @@ private:
     lexora_learning::PendingLearning pending_learn_;
     ComPtr<ITfContext> pending_context_;
     ComPtr<ITfRange> pending_range_;
+    uint64_t focus_generation_ = 0;
     DWORD clear_generation_ = 0;
 };
 }  // namespace

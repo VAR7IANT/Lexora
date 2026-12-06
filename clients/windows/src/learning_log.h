@@ -509,9 +509,10 @@ inline bool save_unlocked(const std::vector<Entry>& entries) {
 // revision from the same handle that supplied the committed DPAPI snapshot.
 inline SnapshotResult load_snapshot_since(const std::optional<StoreRevision>& known,
                                            std::vector<Entry>& entries, StoreRevision& revision) {
-    const auto observed = detail::query_revision();
-    if (!observed.has_value()) return SnapshotResult::Unavailable;
-    if (known && *known == *observed) return SnapshotResult::Unchanged;
+    if (known) {
+        const auto observed = detail::query_revision();
+        if (observed.has_value() && *known == *observed) return SnapshotResult::Unchanged;
+    }
     detail::ScopedMutex lock;
     if (!lock.locked) return SnapshotResult::Unavailable;
     const auto result = detail::load_unlocked(entries, &revision);

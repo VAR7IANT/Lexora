@@ -991,6 +991,46 @@ fn p0_valid_partial_spelling_shares_learning_without_revealing_input() {
     assert_eq!(lexora_close(session), 0);
 }
 
+#[test]
+fn p0_alias_recall_does_not_hijack_valid_shorter_full_pinyin() {
+    let now = learning_epoch_ms();
+    let session = p0_test_session(1);
+    // `kenan` ("柯南", ke+nan) shares prefix alignment with valid 1-syllable pinyin `ken`.
+    hydrate_v2(session, "kenan", "柯南", 3, now, 3);
+    let state = type_code(session, "ken");
+    let list = candidates(session, state.candidate_count);
+    assert_eq!(
+        list.first().map(String::as_str),
+        Some("肯"),
+        "valid full-pinyin query `ken` lost its top candidate: {list:?}"
+    );
+    assert!(
+        !list.iter().any(|w| w == "柯南"),
+        "valid full-pinyin query `ken` was hijacked by longer learned phrase: {list:?}"
+    );
+    assert_eq!(lexora_reset(session), 0);
+    assert_eq!(lexora_close(session), 0);
+}
+
+#[test]
+fn p0_recent_correction_decays_smoothly_past_thirty_minutes() {
+    let now = learning_epoch_ms();
+    let forty_five_min_ago = now - 45 * 60 * 1000;
+    let two_hours_ago = now - 2 * 60 * 60 * 1000;
+    let session = p0_test_session(1);
+    hydrate_v2(session, "ni", "你", 500, two_hours_ago, 0);
+    hydrate_v2(session, "ni", "呢", 1, forty_five_min_ago, 1);
+    let state = type_code(session, "ni");
+    let list = candidates(session, state.candidate_count);
+    assert_eq!(
+        list.first().map(String::as_str),
+        Some("呢"),
+        "recent correction dropped off abruptly after 30 minutes: {list:?}"
+    );
+    assert_eq!(lexora_reset(session), 0);
+    assert_eq!(lexora_close(session), 0);
+}
+
 // The production dictionary is deliberately not bundled into the test tree. Test with the
 // exact deployed assets and checked model from a release, never a user's private store.
 #[test]
