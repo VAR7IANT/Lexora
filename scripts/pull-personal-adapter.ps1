@@ -14,6 +14,7 @@ param(
     [string]$VpsHost = "",
     [string]$VpsUser = "",
     [int]$VpsPort = 22,
+    [string]$SshKey = "",
     [string]$PubKey = "",
     [string]$RemoteDir = "/var/lib/lexora-trainer",
     [string]$BaseModel = "",
@@ -37,6 +38,7 @@ if (Test-Path $ConfigPath) {
 if ([string]::IsNullOrWhiteSpace($VpsHost) -and $saved) { $VpsHost = $saved.vps_host }
 if ([string]::IsNullOrWhiteSpace($VpsUser) -and $saved) { $VpsUser = $saved.vps_user }
 if ($VpsPort -eq 22 -and $saved -and $saved.vps_port) { $VpsPort = [int]$saved.vps_port }
+if ([string]::IsNullOrWhiteSpace($SshKey) -and $saved -and $saved.ssh_key) { $SshKey = $saved.ssh_key }
 if ([string]::IsNullOrWhiteSpace($PubKey) -and $saved) { $PubKey = $saved.pubkey_hex }
 if ($RemoteDir -eq "/var/lib/lexora-trainer" -and $saved -and $saved.remote_dir) { $RemoteDir = $saved.remote_dir }
 if ([string]::IsNullOrWhiteSpace($BaseModel) -and $saved -and $saved.base_model) { $BaseModel = $saved.base_model }
@@ -68,6 +70,7 @@ New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null
     vps_host    = $VpsHost
     vps_user    = $VpsUser
     vps_port    = $VpsPort
+    ssh_key     = $SshKey
     pubkey_hex  = $PubKey.Trim()
     remote_dir  = $RemoteDir
     base_model  = $BaseModel
@@ -95,6 +98,13 @@ if (-not $TrainerBin) {
 }
 
 $SshTarget = "${VpsUser}@${VpsHost}"
+$ScpArgs = @("-P", "$VpsPort")
+$SshArgs = @("-p", "$VpsPort")
+if (-not [string]::IsNullOrWhiteSpace($SshKey)) {
+    if (!(Test-Path $SshKey)) { throw "找不到 SSH 私钥文件: $SshKey" }
+    $ScpArgs += @("-i", $SshKey)
+    $SshArgs += @("-i", $SshKey)
+}
 
 # 可选：推送本地习惯 JSONL 到 VPS inbox
 if (-not [string]::IsNullOrWhiteSpace($PushHabits)) {
@@ -102,13 +112,13 @@ if (-not [string]::IsNullOrWhiteSpace($PushHabits)) {
     $stamp = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
     $remoteFile = "${RemoteDir}/inbox/client-${stamp}.jsonl"
     Write-Host "==> 推送本地脱敏习惯到 ${SshTarget}:${remoteFile} ..."
-    & scp -P $VpsPort $PushHabits "${SshTarget}:${remoteFile}"
+    & scp @ScpArgs $PushHabits "${SshTarget}:${remoteFile}"
     if ($LASTEXITCODE -ne 0) { throw "scp 推送失败" }
 }
 
 if ($TriggerTrain) {
     Write-Host "==> 触发 VPS 立即执行一轮归档与增量训练..."
-    & ssh -p $VpsPort $SshTarget "sudo systemctl start lexora-personal-trainer.service"
+    & ssh @SshArgs $SshTarget "chown -R lexora-trainer:lexora-trainer ${RemoteDir}/inbox && systemctl start lexora-personal-trainer.service"
     if ($LASTEXITCODE -ne 0) { throw "远程触发训练失败" }
 }
 
@@ -120,9 +130,9 @@ try {
     $TmpSig = Join-Path $TmpDir "current.sig.json"
 
     Write-Host "==> 从 ${SshTarget} 拉取最新个人模型与签名..."
-    & scp -P $VpsPort "${SshTarget}:${RemoteDir}/artifacts/current.lxmd" $TmpAdapter
+    & scp @ScpArgs "${SshTarget}:${RemoteDir}/artifacts/current.lxmd" $TmpAdapter
     if ($LASTEXITCODE -ne 0) { throw "拉取 current.lxmd 失败（请确认 VPS 至少已通过一次质检发布）" }
-    & scp -P $VpsPort "${SshTarget}:${RemoteDir}/artifacts/current.sig.json" $TmpSig
+    & scp @ScpArgs "${SshTarget}:${RemoteDir}/artifacts/current.sig.json" $TmpSig
     if ($LASTEXITCODE -ne 0) { throw "拉取 current.sig.json 失败" }
 
     Write-Host "==> 执行 Ed25519 验签 + 基座 SHA-256 绑定核验..."

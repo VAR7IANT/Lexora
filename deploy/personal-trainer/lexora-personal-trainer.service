@@ -23,7 +23,7 @@ ProtectHome=yes
 ReadWritePaths=/var/lib/lexora-trainer
 
 # Step 1: Ingest any newly dropped JSONL habit batches from inbox
-ExecStartPre=/bin/sh -c 'for f in /var/lib/lexora-trainer/inbox/*.jsonl; do [ -e "$f" ] || continue; /usr/local/bin/lexora-personal-trainer ingest --db /var/lib/lexora-trainer/habits.sqlite3 --input "$f" && mv "$f" "/var/lib/lexora-trainer/inbox/processed/$(date +%s)-$(basename "$f")"; done'
+ExecStartPre=/bin/sh -c 'for f in /var/lib/lexora-trainer/inbox/*.jsonl; do [ -e "$f" ] || continue; /usr/local/bin/lexora-personal-trainer ingest --db /var/lib/lexora-trainer/habits.sqlite3 --input "$f" && mv "$f" "/var/lib/lexora-trainer/inbox/processed/$(date +%%s)-$(basename "$f")"; done'
 
 # Step 2: Run incremental frozen-base Adapter training + dual quality gate + Ed25519 signing
 ExecStart=/usr/local/bin/lexora-personal-trainer train \
