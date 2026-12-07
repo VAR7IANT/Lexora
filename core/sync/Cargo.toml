@@ -16,7 +16,7 @@ lexora-crypto.workspace = true
 lexora-dictionary.workspace = true
 ed25519-dalek = { version = "3", default-features = false, features = ["fast", "zeroize"] }
 x25519-dalek = { version = "3", default-features = false, features = ["precomputed-tables", "static_secrets", "zeroize"] }
-hmac = "0.12"
+hmac = "0.13"
 sha2.workspace = true
 zeroize = "1"
 serde.workspace = true
