@@ -14,6 +14,7 @@
 #include <commdlg.h>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -32,7 +33,26 @@ struct AdapterStatus {
     std::wstring sha256;
     std::wstring base_sha256;
     uint64_t bytes = 0;
+    uint64_t archived_samples = 0;
+    uint64_t train_steps = 0;
+    uint64_t created_unix_sec = 0;
+    double alpha = 0.0;
+    bool auto_sync_running = false;
+    size_t synced_entries = 0;
+    size_t local_entries = 0;
+    int sync_percent = 0;
+    std::wstring last_sync_event;
     std::wstring summary;
+
+    bool operator==(const AdapterStatus& rhs) const {
+        return installed == rhs.installed && version == rhs.version && sha256 == rhs.sha256 &&
+               bytes == rhs.bytes && archived_samples == rhs.archived_samples &&
+               train_steps == rhs.train_steps && created_unix_sec == rhs.created_unix_sec &&
+               auto_sync_running == rhs.auto_sync_running && synced_entries == rhs.synced_entries &&
+               local_entries == rhs.local_entries && sync_percent == rhs.sync_percent &&
+               last_sync_event == rhs.last_sync_event && summary == rhs.summary;
+    }
+    bool operator!=(const AdapterStatus& rhs) const { return !(*this == rhs); }
 };
 
 struct OperationResult {
@@ -115,11 +135,142 @@ inline bool extract_json_string(const std::string& json, const char* key, std::s
     return false;
 }
 
-inline std::wstring user_models_dir() {
+inline bool extract_json_u64(const std::string& json, const char* key, uint64_t& out) {
+    const std::string needle = std::string("\"") + key + "\"";
+    size_t pos = json.find(needle);
+    if (pos == std::string::npos) return false;
+    pos += needle.size();
+    while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t' || json[pos] == '\r' || json[pos] == '\n')) {
+        ++pos;
+    }
+    if (pos >= json.size() || json[pos] != ':') return false;
+    ++pos;
+    while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t' || json[pos] == '\r' || json[pos] == '\n')) {
+        ++pos;
+    }
+    if (pos >= json.size() || json[pos] < '0' || json[pos] > '9') return false;
+    uint64_t val = 0;
+    while (pos < json.size() && json[pos] >= '0' && json[pos] <= '9') {
+        const uint64_t digit = static_cast<uint64_t>(json[pos] - '0');
+        if (val > (UINT64_MAX - digit) / 10ULL) return false;
+        val = val * 10ULL + digit;
+        ++pos;
+    }
+    out = val;
+    return true;
+}
+
+inline bool extract_json_double(const std::string& json, const char* key, double& out) {
+    const std::string needle = std::string("\"") + key + "\"";
+    size_t pos = json.find(needle);
+    if (pos == std::string::npos) return false;
+    pos += needle.size();
+    while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t' || json[pos] == '\r' || json[pos] == '\n')) {
+        ++pos;
+    }
+    if (pos >= json.size() || json[pos] != ':') return false;
+    ++pos;
+    while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t' || json[pos] == '\r' || json[pos] == '\n')) {
+        ++pos;
+    }
+    char* end = nullptr;
+    const double val = std::strtod(json.c_str() + pos, &end);
+    if (end == json.c_str() + pos) return false;
+    out = val;
+    return true;
+}
+
+inline std::wstring user_profile_dir() {
+    wchar_t buf[MAX_PATH]{};
+    const DWORD n = GetEnvironmentVariableW(L"USERPROFILE", buf, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return {};
+    return std::wstring(buf, n);
+}
+
+inline std::wstring local_lexora_dir() {
     wchar_t buf[MAX_PATH]{};
     const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", buf, MAX_PATH);
     if (n == 0 || n >= MAX_PATH) return {};
-    return std::wstring(buf, n) + L"\\Lexora\\models";
+    return std::wstring(buf, n) + L"\\Lexora";
+}
+
+inline std::wstring user_models_dir() {
+    const auto base = local_lexora_dir();
+    if (base.empty()) return {};
+    return base + L"\\models";
+}
+
+inline bool is_auto_sync_running() {
+    HANDLE h = OpenMutexW(SYNCHRONIZE, FALSE, L"Local\\LexoraPersonalAutoSyncMutex");
+    if (!h) return false;
+    CloseHandle(h);
+    return true;
+}
+
+inline bool read_file_bounded(const std::wstring& path, uint64_t max_bytes, std::vector<uint8_t>& out);
+
+inline size_t read_synced_entry_count() {
+    const auto home = user_profile_dir();
+    if (home.empty()) return 0;
+    const std::wstring wm_path = home + L"\\.lexora\\sync-watermark.json";
+    std::vector<uint8_t> raw;
+    if (!read_file_bounded(wm_path, 2ULL * 1024ULL * 1024ULL, raw)) return 0;
+    const std::string text(reinterpret_cast<const char*>(raw.data()), raw.size());
+    size_t count = 0;
+    size_t pos = 0;
+    while ((pos = text.find("\"count\":", pos)) != std::string::npos) {
+        ++count;
+        pos += 8;
+    }
+    return count;
+}
+
+inline std::wstring read_last_sync_event() {
+    const auto base = local_lexora_dir();
+    if (base.empty()) return {};
+    const std::wstring log_path = base + L"\\auto-sync.log";
+    std::vector<uint8_t> raw;
+    if (!read_file_bounded(log_path, 2ULL * 1024ULL * 1024ULL, raw)) return {};
+    const std::string text(reinterpret_cast<const char*>(raw.data()), raw.size());
+    size_t end = text.size();
+    while (end > 0 && (text[end - 1] == '\r' || text[end - 1] == '\n' || text[end - 1] == ' ')) --end;
+    if (end == 0) return {};
+    size_t start = text.rfind('\n', end - 1);
+    start = (start == std::string::npos) ? 0 : start + 1;
+    // Strip UTF-8 BOM if present on line 1
+    if (start + 3 <= end && static_cast<unsigned char>(text[start]) == 0xEF &&
+        static_cast<unsigned char>(text[start + 1]) == 0xBB &&
+        static_cast<unsigned char>(text[start + 2]) == 0xBF) {
+        start += 3;
+    }
+    std::string line = text.substr(start, end - start);
+    if (line.empty()) return {};
+
+    // Extract "[YYYY-MM-DD HH:MM:SS] " timestamp prefix if present
+    std::wstring time_prefix;
+    std::string body = line;
+    if (line.size() > 22 && line[0] == '[' && line[20] == ']') {
+        time_prefix = from_utf8(line.substr(12, 8)) + L" ";
+        body = line.substr(22);
+    }
+    if (body.find("updated & hot-reloaded adapter ") == 0) {
+        return time_prefix + L"已热更新个人模型 " + from_utf8(body.substr(31));
+    }
+    if (body.find("pushed ") == 0) {
+        const size_t sp = body.find(' ', 7);
+        const std::string n = (sp != std::string::npos) ? body.substr(7, sp - 7) : "";
+        return time_prefix + L"已自动增量上传 " + from_utf8(n) + L" 条新习惯到 VPS";
+    }
+    if (body.find("new remote adapter detected") == 0) {
+        return time_prefix + L"检测到 VPS 新版本模型，正在拉取验签…";
+    }
+    if (body.find("auto-sync started") == 0) {
+        return time_prefix + L"实时自动同步守护已就绪，监听新习惯中";
+    }
+    if (body.find("cycle error:") == 0 || body.find("failed") != std::string::npos) {
+        return time_prefix + L"同步重试中：" + from_utf8(body.substr(0, (std::min<size_t>)(body.size(), 64)));
+    }
+    return time_prefix + from_utf8(body.substr(0, (std::min<size_t>)(body.size(), 80)));
 }
 
 inline bool ensure_dir(const std::wstring& dir) {
@@ -214,8 +365,16 @@ inline bool bump_adapter_generation() {
     return rc == ERROR_SUCCESS;
 }
 
-inline bool parse_adapter_header_and_meta(const std::vector<uint8_t>& buf, std::wstring& out_version,
-                                          std::wstring& out_base_sha, std::wstring& err) {
+struct ParsedMeta {
+    std::wstring version;
+    std::wstring base_sha;
+    uint64_t archived_samples = 0;
+    uint64_t train_steps = 0;
+    uint64_t created_unix_sec = 0;
+    double alpha = 0.0;
+};
+
+inline bool parse_adapter_header_and_meta(const std::vector<uint8_t>& buf, ParsedMeta& out, std::wstring& err) {
     if (buf.size() < 32 || std::memcmp(buf.data(), "LXMD", 4) != 0) {
         err = L"文件不是有效的 LXMD v1 模型格式";
         return false;
@@ -269,17 +428,21 @@ inline bool parse_adapter_header_and_meta(const std::vector<uint8_t>& buf, std::
         err = L"个人模型缺少 base_model_sha256 基座绑定字段";
         return false;
     }
-    out_base_sha = lower_hex_64(base_sha_raw);
-    if (out_base_sha.size() != 64) {
+    out.base_sha = lower_hex_64(base_sha_raw);
+    if (out.base_sha.size() != 64) {
         err = L"个人模型 base_model_sha256 格式无效";
         return false;
     }
     std::string ver_raw;
     if (extract_json_string(meta_json, "version", ver_raw) && !ver_raw.empty()) {
-        out_version = from_utf8(ver_raw);
+        out.version = from_utf8(ver_raw);
     } else {
-        out_version = L"custom";
+        out.version = L"custom";
     }
+    extract_json_u64(meta_json, "archived_samples", out.archived_samples);
+    extract_json_u64(meta_json, "train_steps", out.train_steps);
+    extract_json_u64(meta_json, "created_unix_sec", out.created_unix_sec);
+    extract_json_double(meta_json, "alpha", out.alpha);
     return true;
 }
 
@@ -309,9 +472,20 @@ inline std::string json_escape(const std::string& s) {
 
 }  // namespace detail
 
-// Loads the currently installed personal adapter status from %LOCALAPPDATA%\Lexora\models\.
-inline AdapterStatus load_status() {
+// Loads the currently installed personal adapter & live background auto-sync status.
+inline AdapterStatus load_status(size_t local_learning_entries = 0) {
     AdapterStatus st{};
+    st.auto_sync_running = detail::is_auto_sync_running();
+    st.local_entries = local_learning_entries;
+    st.synced_entries = detail::read_synced_entry_count();
+    st.last_sync_event = detail::read_last_sync_event();
+    if (st.local_entries > 0) {
+        const size_t clamped = (std::min)(st.synced_entries, st.local_entries);
+        st.sync_percent = static_cast<int>((clamped * 100ULL) / st.local_entries);
+    } else if (st.synced_entries > 0) {
+        st.sync_percent = 100;
+    }
+
     const std::wstring dir = detail::user_models_dir();
     if (dir.empty()) {
         st.summary = L"未导入（当前运行纯通用基座模型）";
@@ -329,18 +503,28 @@ inline AdapterStatus load_status() {
     }
     const std::wstring expected_sha =
         detail::lower_hex_64(std::string(reinterpret_cast<const char*>(sha_raw.data()), sha_raw.size()));
-    std::wstring actual_sha, hash_err, ver, base_sha, parse_err;
+    std::wstring actual_sha, hash_err, parse_err;
+    detail::ParsedMeta meta{};
     if (expected_sha.size() != 64 || !lexora_updater::detail::sha256_file(model_path, actual_sha, hash_err) ||
-        actual_sha != expected_sha || !detail::parse_adapter_header_and_meta(model_buf, ver, base_sha, parse_err)) {
+        actual_sha != expected_sha || !detail::parse_adapter_header_and_meta(model_buf, meta, parse_err)) {
         st.summary = L"已发现个人模型文件但校验未通过（已自动回退纯基座模型），请重新导入";
         return st;
     }
 
     st.installed = true;
-    st.version = ver;
+    st.version = meta.version;
     st.sha256 = actual_sha;
-    st.base_sha256 = base_sha;
+    st.base_sha256 = meta.base_sha;
     st.bytes = model_buf.size();
+    st.archived_samples = meta.archived_samples;
+    st.train_steps = meta.train_steps;
+    st.created_unix_sec = meta.created_unix_sec;
+    st.alpha = meta.alpha;
+
+    // If watermark hasn't been created yet (manual push/pull), reflect archived_samples vs local
+    if (st.synced_entries == 0 && st.archived_samples > 0 && st.local_entries > 0) {
+        st.sync_percent = 100;
+    }
 
     wchar_t kb_buf[32]{};
     std::swprintf(kb_buf, sizeof(kb_buf) / sizeof(kb_buf[0]), L"%.1f KiB", static_cast<double>(st.bytes) / 1024.0);
@@ -358,16 +542,17 @@ inline OperationResult import_adapter_file(const std::wstring& src_path) {
         res.message = L"无法读取所选文件，或文件超过 16 MiB 上限。";
         return res;
     }
-    std::wstring version, base_sha, parse_err;
-    if (!detail::parse_adapter_header_and_meta(buf, version, base_sha, parse_err)) {
+    detail::ParsedMeta meta{};
+    std::wstring parse_err;
+    if (!detail::parse_adapter_header_and_meta(buf, meta, parse_err)) {
         res.message = L"导入失败：" + parse_err;
         return res;
     }
 
     // If Lexora's bundled base model SHA-256 is present, strictly enforce matching base_model_sha256.
     const std::wstring installed_base_sha = detail::read_installed_base_sha256();
-    if (installed_base_sha.size() == 64 && installed_base_sha != base_sha) {
-        res.message = L"导入已拒绝：该个人模型绑定的基座 SHA-256（" + base_sha.substr(0, 12) +
+    if (installed_base_sha.size() == 64 && installed_base_sha != meta.base_sha) {
+        res.message = L"导入已拒绝：该个人模型绑定的基座 SHA-256（" + meta.base_sha.substr(0, 12) +
                       L"…）与本机当前基座（" + installed_base_sha.substr(0, 12) + L"…）不一致。";
         return res;
     }
@@ -396,7 +581,7 @@ inline OperationResult import_adapter_file(const std::wstring& src_path) {
     wchar_t kb_buf[32]{};
     std::swprintf(kb_buf, sizeof(kb_buf) / sizeof(kb_buf[0]), L"%.1f KiB", static_cast<double>(buf.size()) / 1024.0);
     res.ok = true;
-    res.message = L"已导入个人习惯模型（" + version + L"，" + kb_buf +
+    res.message = L"已导入个人习惯模型（" + meta.version + L"，" + kb_buf +
                   L"），正在运行的应用会在下一次切换或按键时自动热加载。";
     return res;
 }

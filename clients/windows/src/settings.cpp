@@ -61,7 +61,7 @@ struct Control {
     RECT applied_rc{};
 };
 
-enum class RowKind { Setting, Preview, Banner, Tags, Keys, LearnOverview, LearnLog };
+enum class RowKind { Setting, Preview, Banner, Tags, Keys, LearnOverview, AdapterProgress, LearnLog };
 
 struct Row {
     int page = 0;
@@ -404,6 +404,8 @@ void build_model(Ui& ui) {
     // 学习进度与学习日志
     add_row(ui, kLearning, RowKind::LearnOverview, L"学习概览",
             L"全场景支持中文和自定义英文词（如 nodeseek），成功上屏立即学习，撤销时回滚本次增量 · DPAPI 加密");
+    add_row(ui, kLearning, RowKind::AdapterProgress, L"神经个人习惯模型 · 实时演化进度",
+            L"展示冻结基座上的 PersonalAdapter 训练步数、归档同步进度与后台自动同步状态");
     r = add_row(ui, kLearning, RowKind::Setting, L"学习日志", L"自动按最近学习时间排序，刚学过的词移到顶部");
     add_push(ui, r, L"刷新", Kind::Push, Action::RefreshLog, true);
     add_push(ui, r, L"清空…", Kind::Danger, Action::Clear, true);
@@ -542,6 +544,7 @@ void compute_layout(Ui& ui) {
                 case RowKind::Banner: h = capped_h = s(row.warn ? 68 : 80); break;
                 case RowKind::Tags: h = capped_h = s(100); break;
                 case RowKind::LearnOverview: h = capped_h = s(138); break;
+                case RowKind::AdapterProgress: h = capped_h = s(162); break;
                 case RowKind::LearnLog: {
                     const size_t shown = std::min(ui.learning.entries.size(), kMaxVisibleLogRows);
                     h = shown == 0 ? s(112) : static_cast<int>(shown) * s(54) + s(12);
@@ -933,11 +936,17 @@ void paint(Ui& ui, HDC target) {
     const bool privacy = read_setting(L"Private") != 0;
     const bool learning =
         lexora_learning::is_learning_enabled(read_setting(lexora_learning::kLearningOffSetting)) && !privacy;
+    const bool adapter_on = ui.adapter.installed;
+    const bool sync_on = ui.adapter.auto_sync_running;
+    const wchar_t* adapter_line =
+        (adapter_on && sync_on) ? L"个人模型：实时同步中"
+        : adapter_on ? L"个人模型：已热加载"
+        : (sync_on ? L"个人模型：等待首轮训练" : L"个人模型：纯通用基座");
     const StatusLine lines[] = {
         {L"完全离线，无网络连接", true},
         {privacy ? L"隐私模式：开启" : L"隐私模式：关闭", privacy},
         {learning ? L"全场景学习：开启" : L"全场景学习：关闭", learning},
-        {L"同步：未接入", false},
+        {adapter_line, adapter_on || sync_on},
     };
     const int sx = static_cast<int>(ui.status_panel.left) + s(12);
     int sy = static_cast<int>(ui.status_panel.top) + s(36);
@@ -1030,6 +1039,65 @@ void paint(Ui& ui, HDC target) {
                 const RECT dot_rc{px + s(10), py + s(9), px + s(18), py + s(17)};
                 cv.fill(dot_rc, static_cast<float>(s(4)), dot);
                 labels.push_back(Label{ui.caption, fg, text, RECT{px + s(20), py, pill.right - s(6), pill.bottom}});
+                px = static_cast<int>(pill.right) + s(8);
+            }
+        } else if (row->kind == RowKind::AdapterProgress) {
+            const int lx = static_cast<int>(row->rc.left) + s(18);
+            const int rx = static_cast<int>(row->rc.right) - s(18);
+            // Habit archive sync / evolution progress bar
+            const int bar_y = static_cast<int>(row->rc.top) + s(68);
+            const int bar_h = s(8);
+            const RECT track{lx, bar_y, rx, bar_y + bar_h};
+            const float br = static_cast<float>(bar_h) * 0.5f;
+            cv.fill(track, br, c.seg_track);
+            const int pct = std::clamp(ui.adapter.sync_percent, 0, 100);
+            if (pct > 0) {
+                const int fw = std::max(bar_h, MulDiv(rx - lx, pct, 100));
+                cv.fill(RECT{lx, bar_y, std::min(rx, lx + fw), bar_y + bar_h}, br,
+                        ui.adapter.installed ? c.dot_on : c.accent);
+            }
+            // Four visual telemetry pills
+            struct AdapterPill {
+                std::wstring text;
+                COLORREF bg, bdr, fg, dot;
+            };
+            const COLORREF info_bg = c.dark ? RGB(29, 64, 82) : RGB(222, 236, 250);
+            const COLORREF info_bdr = c.dark ? RGB(45, 96, 122) : RGB(186, 214, 245);
+            std::vector<AdapterPill> pills;
+            pills.push_back(AdapterPill{
+                ui.adapter.installed ? L"模型：已热加载" : L"模型：未导入",
+                ui.adapter.installed ? c.ok_bg : c.seg_track,
+                ui.adapter.installed ? c.ok_border : c.seg_border,
+                ui.adapter.installed ? c.ok_icon : c.sub,
+                ui.adapter.installed ? c.dot_on : c.dot_off,
+            });
+            pills.push_back(AdapterPill{
+                ui.adapter.auto_sync_running ? L"自动同步：运行中" : L"自动同步：未开启",
+                ui.adapter.auto_sync_running ? c.ok_bg : c.seg_track,
+                ui.adapter.auto_sync_running ? c.ok_border : c.seg_border,
+                ui.adapter.auto_sync_running ? c.ok_icon : c.sub,
+                ui.adapter.auto_sync_running ? c.dot_on : c.dot_off,
+            });
+            pills.push_back(AdapterPill{
+                L"训练 " + std::to_wstring(ui.adapter.train_steps) + L" 步",
+                info_bg, info_bdr, c.accent, c.accent,
+            });
+            pills.push_back(AdapterPill{
+                L"归档 " + std::to_wstring(ui.adapter.archived_samples) + L" 样本",
+                c.chip_bg, c.chip_border, c.text, c.accent,
+            });
+            int px = lx;
+            const int py = static_cast<int>(row->rc.top) + s(88);
+            for (const auto& pill_item : pills) {
+                const SIZE sz = measure_text(dc, ui.caption, pill_item.text);
+                const int pw = s(22) + static_cast<int>(sz.cx) + s(12);
+                if (px + pw > rx) break;
+                const RECT pill{px, py, px + pw, py + s(26)};
+                cv.card(pill, static_cast<float>(s(13)), pill_item.bdr, pill_item.bg);
+                const RECT dot_rc{px + s(10), py + s(9), px + s(18), py + s(17)};
+                cv.fill(dot_rc, static_cast<float>(s(4)), pill_item.dot);
+                labels.push_back(Label{ui.caption, pill_item.fg, pill_item.text,
+                                       RECT{px + s(20), py, pill.right - s(6), pill.bottom}});
                 px = static_cast<int>(pill.right) + s(8);
             }
         } else if (row->kind == RowKind::LearnLog && !ui.learning.entries.empty()) {
@@ -1139,6 +1207,49 @@ void paint(Ui& ui, HDC target) {
                                pct_str, RECT{right - s(100), rc.top + s(10), right, rc.top + s(44)}, DT_RIGHT);
                 draw_line_text(dc, ui.caption, c.sub, L"平均了解程度",
                                RECT{right - s(110), rc.top + s(42), right, rc.top + s(60)}, DT_RIGHT);
+                break;
+            }
+            case RowKind::AdapterProgress: {
+                const int right = static_cast<int>(rc.right) - s(18);
+                std::wstring heading = L"神经个人习惯模型";
+                std::wstring sub;
+                if (ui.adapter.installed) {
+                    wchar_t kb_buf[32]{};
+                    std::swprintf(kb_buf, sizeof(kb_buf) / sizeof(kb_buf[0]), L"%.1f KiB",
+                                  static_cast<double>(ui.adapter.bytes) / 1024.0);
+                    heading = L"神经个人习惯模型 · " + ui.adapter.version;
+                    sub = std::wstring(kb_buf) + L" · SHA " + ui.adapter.sha256.substr(0, 12);
+                    if (ui.adapter.created_unix_sec > 0) {
+                        const std::wstring ago =
+                            lexora_learning::format_time_ago(ui.adapter.created_unix_sec * 1000ULL, now_ms);
+                        if (!ago.empty()) sub += L" · 更新于 " + ago;
+                    }
+                    if (ui.adapter.local_entries > 0) {
+                        const size_t synced = (std::min)(ui.adapter.synced_entries, ui.adapter.local_entries);
+                        sub += L" · 已同步 " + std::to_wstring(synced) + L"/" +
+                               std::to_wstring(ui.adapter.local_entries) + L" 词";
+                    }
+                } else {
+                    sub = L"尚未导入个人增量模型（当前运行纯 v3_gru_6m_kd 基座），可在「词库与同步」导入或启用自动同步";
+                }
+                draw_line_text(dc, ui.heading, c.text, heading,
+                               RECT{left, rc.top + s(14), right - s(116), rc.top + s(38)});
+                draw_ellipsis(dc, ui.sub, c.sub, sub,
+                              RECT{left, rc.top + s(38), right - s(116), rc.top + s(58)});
+
+                const std::wstring pct_str = std::to_wstring(ui.adapter.sync_percent) + L"%";
+                draw_line_text(dc, ui.title, ui.adapter.installed ? c.dot_on : c.accent, pct_str,
+                               RECT{right - s(106), rc.top + s(10), right, rc.top + s(44)}, DT_RIGHT);
+                draw_line_text(dc, ui.caption, c.sub, L"云端归档同步度",
+                               RECT{right - s(116), rc.top + s(42), right, rc.top + s(60)}, DT_RIGHT);
+
+                const std::wstring foot = !ui.adapter.last_sync_event.empty()
+                                              ? (L"最近动态：" + ui.adapter.last_sync_event)
+                                              : (ui.adapter.auto_sync_running
+                                                     ? L"最近动态：实时后台守护运行中，满 5 条新习惯自动增量训练"
+                                                     : L"提示：运行 scripts\\install-auto-sync.ps1 可开启开机静默实时同步");
+                draw_ellipsis(dc, ui.caption, c.sub, foot,
+                              RECT{left, rc.bottom - s(30), right, rc.bottom - s(10)});
                 break;
             }
             case RowKind::LearnLog: {
@@ -1452,7 +1563,15 @@ void on_click(Ui& ui, size_t index) {
                 return;
             } else if (ctl.action == Action::RefreshLog) {
                 ui.learning = lexora_learning::load_summary();
-                ui.status = ui.learning.storage_available ? L"已刷新学习进度与学习日志。"
+                ui.adapter = lexora_adapter::load_status(ui.learning.entries.size());
+                if (ui.adapter_row < ui.rows.size()) ui.rows[ui.adapter_row].sub = ui.adapter.summary;
+                if (ui.adapter_remove_btn < ui.controls.size()) {
+                    ui.controls[ui.adapter_remove_btn].enabled = ui.adapter.installed;
+                    if (ui.controls[ui.adapter_remove_btn].hwnd) {
+                        EnableWindow(ui.controls[ui.adapter_remove_btn].hwnd, ui.adapter.installed ? TRUE : FALSE);
+                    }
+                }
+                ui.status = ui.learning.storage_available ? L"已刷新学习进度、个人模型状态与学习日志。"
                                                              : L"学习记录暂无法读取，本机数据未修改。";
                 ui.status_page = ui.page;
                 layout(ui);
@@ -1460,7 +1579,7 @@ void on_click(Ui& ui, size_t index) {
                 std::wstring chosen;
                 if (!lexora_adapter::pick_adapter_open_path(ui.hwnd, chosen)) return;
                 const auto res = lexora_adapter::import_adapter_file(chosen);
-                ui.adapter = lexora_adapter::load_status();
+                ui.adapter = lexora_adapter::load_status(ui.learning.entries.size());
                 if (ui.adapter_row < ui.rows.size()) ui.rows[ui.adapter_row].sub = ui.adapter.summary;
                 if (ui.adapter_remove_btn < ui.controls.size()) {
                     ui.controls[ui.adapter_remove_btn].enabled = ui.adapter.installed;
@@ -1481,7 +1600,7 @@ void on_click(Ui& ui, size_t index) {
                     kAppTitle, MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2);
                 if (answer != IDOK) return;
                 const auto res = lexora_adapter::remove_adapter();
-                ui.adapter = lexora_adapter::load_status();
+                ui.adapter = lexora_adapter::load_status(ui.learning.entries.size());
                 if (ui.adapter_row < ui.rows.size()) ui.rows[ui.adapter_row].sub = ui.adapter.summary;
                 if (ui.adapter_remove_btn < ui.controls.size()) {
                     ui.controls[ui.adapter_remove_btn].enabled = false;
@@ -1538,9 +1657,9 @@ LRESULT CALLBACK settings_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
             ui->dpi = window_dpi(window);
             apply_theme(*ui);
             make_fonts(*ui);
-            ui->adapter = lexora_adapter::load_status();
-            build_model(*ui);
             ui->learning = lexora_learning::load_summary();
+            ui->adapter = lexora_adapter::load_status(ui->learning.entries.size());
+            build_model(*ui);
             create_controls(*ui);
             update_names(*ui);
             SendMessageW(window, WM_CHANGEUISTATE, MAKEWPARAM(UIS_SET, UISF_HIDEFOCUS | UISF_HIDEACCEL), 0);
@@ -1548,15 +1667,36 @@ LRESULT CALLBACK settings_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
             SetTimer(window, 1, 500, nullptr);
             return 0;
         case WM_TIMER:
-            if (ui && wp == 1 && ui->page == kLearning && !IsIconic(window)) {
-                const auto revision = lexora_learning::detail::query_revision();
-                if (revision && revision != ui->learning.revision) {
-                    auto updated = lexora_learning::load_summary();
-                    if (updated.storage_available) {
-                        ui->learning = std::move(updated);
-                        layout(*ui);
-                        refresh(*ui);
+            if (ui && wp == 1 && !IsIconic(window)) {
+                bool changed = false;
+                if (ui->page == kLearning) {
+                    const auto revision = lexora_learning::detail::query_revision();
+                    if (revision && revision != ui->learning.revision) {
+                        auto updated = lexora_learning::load_summary();
+                        if (updated.storage_available) {
+                            ui->learning = std::move(updated);
+                            changed = true;
+                        }
                     }
+                }
+                if (ui->page == kLearning || ui->page == kSync) {
+                    auto next_adapter = lexora_adapter::load_status(ui->learning.entries.size());
+                    if (next_adapter != ui->adapter) {
+                        ui->adapter = std::move(next_adapter);
+                        if (ui->adapter_row < ui->rows.size()) ui->rows[ui->adapter_row].sub = ui->adapter.summary;
+                        if (ui->adapter_remove_btn < ui->controls.size()) {
+                            ui->controls[ui->adapter_remove_btn].enabled = ui->adapter.installed;
+                            if (ui->controls[ui->adapter_remove_btn].hwnd) {
+                                EnableWindow(ui->controls[ui->adapter_remove_btn].hwnd,
+                                             ui->adapter.installed ? TRUE : FALSE);
+                            }
+                        }
+                        changed = true;
+                    }
+                }
+                if (changed) {
+                    layout(*ui);
+                    refresh(*ui);
                 }
             }
             return 0;
