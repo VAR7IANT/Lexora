@@ -26,12 +26,14 @@ const MAX_SECTIONS: usize = 1024;
 const MAX_UNIGRAMS: usize = 200_000;
 const MAX_BIGRAMS: usize = 200_000;
 const MAX_TOKEN_BYTES: usize = 256;
+const MAX_ADAPTER_BOTTLENECK: usize = 256;
 
 pub const MODEL_TYPE_GRU: u32 = 1;
 pub const MODEL_TYPE_TRANSFORMER: u32 = 2;
 pub const MODEL_TYPE_RERANKER: u32 = 3;
 pub const MODEL_TYPE_BIGRAM: u32 = 4;
 pub const MODEL_TYPE_BUNDLE: u32 = 5;
+pub const MODEL_TYPE_PERSONAL_ADAPTER: u32 = 6;
 
 const SEC_VOCAB: u32 = 1;
 const SEC_TENSOR_F32: u32 = 2;
@@ -56,6 +58,67 @@ pub enum ModelError {
     NonFiniteWeight,
     #[error("missing required tensor: {0}")]
     MissingTensor(&'static str),
+    #[error("personal adapter is incompatible with the loaded base model")]
+    IncompatibleAdapter,
+}
+
+/// Metadata embedded inside a `MODEL_TYPE_PERSONAL_ADAPTER` LXMD v1 artifact.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PersonalAdapterMetadata {
+    pub schema: String,
+    pub base_model_sha256: String,
+    pub alpha: f32,
+    pub version: String,
+    pub created_unix_sec: u64,
+    pub archived_samples: u64,
+    pub train_steps: u64,
+    pub ema_decay: f32,
+}
+
+/// Lightweight bottleneck hidden-residual adapter + output bias delta that attaches to a
+/// frozen `ContextGruModel` without modifying base weights or hurting latency.
+///
+/// Forward transform on normalized GRU hidden state `h_norm`:
+/// `h' = h_norm + alpha * (W_up @ SiLU(W_down @ h_norm + b_down) + b_up)`
+/// `logits = embed @ h' + (out_bias + alpha * delta_bias)`
+#[derive(Clone, Debug)]
+pub struct PersonalAdapter {
+    pub base_model_sha256: String,
+    pub alpha: f32,
+    pub hidden_dim: usize,
+    pub bottleneck_dim: usize,
+    pub vocab_size: usize,
+    pub w_down: MatrixI8,     // [bottleneck_dim, hidden_dim]
+    pub b_down: Vec<f32>,     // [bottleneck_dim]
+    pub w_up: MatrixI8,       // [hidden_dim, bottleneck_dim]
+    pub b_up: Vec<f32>,       // [hidden_dim]
+    pub delta_bias: Vec<f32>, // [vocab_size]
+    pub metadata: PersonalAdapterMetadata,
+}
+
+impl PersonalAdapter {
+    /// Applies the residual bottleneck transform in-place to `h_norm`.
+    /// Guards every element with `is_finite()` so malformed values never corrupt base logits.
+    pub fn apply_hidden_residual(&self, h_norm: &mut [f32]) {
+        if h_norm.len() != self.hidden_dim || self.alpha == 0.0 || !self.alpha.is_finite() {
+            return;
+        }
+        let mut z = vec![0.0f32; self.bottleneck_dim];
+        self.w_down.matvec_add(h_norm, Some(&self.b_down), &mut z);
+        for v in &mut z {
+            let x = *v;
+            *v = x * sigmoid(x);
+        }
+        let mut dh = vec![0.0f32; self.hidden_dim];
+        self.w_up.matvec_add(&z, Some(&self.b_up), &mut dh);
+        let alpha = self.alpha;
+        for (dst, &delta) in h_norm.iter_mut().zip(dh.iter()) {
+            let next = *dst + alpha * delta;
+            if next.is_finite() {
+                *dst = next;
+            }
+        }
+    }
 }
 
 /// Verified model manifest stored in `models/manifests/*.json`.
@@ -287,6 +350,8 @@ pub struct ContextGruModel {
     ln_weight: Option<Vec<f32>>,
     ln_bias: Option<Vec<f32>>,
     out_bias: Vec<f32>, // [V]
+    adapter: Option<Box<PersonalAdapter>>,
+    effective_out_bias: Option<Vec<f32>>,
 }
 
 #[derive(Clone, Debug)]
@@ -372,7 +437,9 @@ pub enum ContextLm {
 pub struct LoadedModelBundle {
     pub context_lm: Option<ContextLm>,
     pub bigram: BigramTable,
+    pub personal_bigram: BigramTable,
     pub reranker: Option<RerankerModel>,
+    pub personal_adapter: Option<PersonalAdapter>,
     pub metadata_json: Option<String>,
     pub sha256_hex: String,
     pub file_bytes: usize,
@@ -468,6 +535,112 @@ impl ContextGruModel {
         self.char_to_id.get(&ch).copied().unwrap_or(1) // 1 = <unk>
     }
 
+    #[inline]
+    pub fn hidden_dim(&self) -> usize {
+        self.hidden_dim
+    }
+
+    #[inline]
+    pub fn vocab_size(&self) -> usize {
+        self.embed.rows
+    }
+
+    #[inline]
+    pub fn out_bias(&self) -> &[f32] {
+        &self.out_bias
+    }
+
+    #[inline]
+    pub fn token_id_for_char(&self, ch: char) -> usize {
+        self.token_id(ch)
+    }
+
+    /// Returns a row-major `[vocab_size * hidden_dim]` dequantized copy of the tied embedding
+    /// matrix for offline frozen-base adapter training.
+    pub fn dequantize_embed_f32(&self) -> Vec<f32> {
+        let mut out = vec![0.0f32; self.embed.rows * self.embed.cols];
+        for r in 0..self.embed.rows {
+            let dst = &mut out[r * self.embed.cols..(r + 1) * self.embed.cols];
+            self.embed.row_into(r, dst);
+        }
+        out
+    }
+
+    /// Normalizes a raw top-layer GRU hidden state identically to `compute_logits`.
+    pub fn normalize_hidden(&self, last_h: &[f32]) -> Vec<f32> {
+        let d = self.hidden_dim;
+        let mut h_norm = last_h.to_vec();
+        if let (Some(w), Some(b)) = (&self.ln_weight, &self.ln_bias) {
+            let mean = h_norm.iter().sum::<f32>() / (d as f32);
+            let var = h_norm.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / (d as f32);
+            let inv_std = 1.0 / (var + 1e-5).sqrt();
+            for i in 0..d {
+                h_norm[i] = (h_norm[i] - mean) * inv_std * w[i] + b[i];
+            }
+        }
+        h_norm
+    }
+
+    /// Runs `<bos>` followed by `chars` through the frozen GRU layers and returns the
+    /// normalized top-layer hidden vector `h_norm` BEFORE each character position `0..=chars.len()`.
+    /// Position `t` predicts `chars[t]`; position `chars.len()` predicts the next character after `chars`.
+    pub fn encode_sequence_hidden_norms(&self, chars: &[char]) -> Vec<Vec<f32>> {
+        let d = self.hidden_dim;
+        let mut states: Vec<Vec<f32>> = (0..self.layers.len()).map(|_| vec![0.0f32; d]).collect();
+        let mut sc = GruScratch::new(d);
+        self.step_layers_scratch(2, &mut states, &mut sc); // <bos>
+        let mut out = Vec::with_capacity(chars.len() + 1);
+        out.push(self.normalize_hidden(states.last().unwrap()));
+        for &ch in chars {
+            self.step_layers_scratch(self.token_id(ch), &mut states, &mut sc);
+            out.push(self.normalize_hidden(states.last().unwrap()));
+        }
+        out
+    }
+
+    /// Attaches a verified `PersonalAdapter`, binding its `base_model_sha256` and dimensions.
+    /// Pre-merges `alpha * delta_bias` into `effective_out_bias` for zero-cost runtime bias shift.
+    pub fn attach_adapter(
+        &mut self,
+        adapter: PersonalAdapter,
+        base_sha256: &str,
+    ) -> Result<(), ModelError> {
+        if base_sha256.len() != 64
+            || adapter.base_model_sha256.len() != 64
+            || !constant_time_eq_ascii_lower(
+                base_sha256.to_ascii_lowercase().as_bytes(),
+                adapter.base_model_sha256.as_bytes(),
+            )
+            || adapter.hidden_dim != self.hidden_dim
+            || adapter.vocab_size != self.embed.rows
+            || !adapter.alpha.is_finite()
+            || !(0.0..=2.0).contains(&adapter.alpha)
+        {
+            return Err(ModelError::IncompatibleAdapter);
+        }
+        let mut merged = self.out_bias.clone();
+        if adapter.delta_bias.len() == merged.len() && adapter.alpha != 0.0 {
+            for (dst, &db) in merged.iter_mut().zip(adapter.delta_bias.iter()) {
+                let next = *dst + adapter.alpha * db;
+                if next.is_finite() {
+                    *dst = next;
+                }
+            }
+        }
+        self.effective_out_bias = Some(merged);
+        self.adapter = Some(Box::new(adapter));
+        Ok(())
+    }
+
+    pub fn detach_adapter(&mut self) {
+        self.adapter = None;
+        self.effective_out_bias = None;
+    }
+
+    pub fn adapter(&self) -> Option<&PersonalAdapter> {
+        self.adapter.as_deref()
+    }
+
     fn step_layers_scratch(&self, token_id: usize, states: &mut [Vec<f32>], sc: &mut GruScratch) {
         let d = self.hidden_dim;
         self.embed
@@ -516,19 +689,13 @@ impl ContextGruModel {
     }
 
     fn compute_logits(&self, last_h: &[f32]) -> (Vec<f32>, f32) {
-        let d = self.hidden_dim;
-        let mut h_norm = last_h.to_vec();
-        if let (Some(w), Some(b)) = (&self.ln_weight, &self.ln_bias) {
-            let mean = h_norm.iter().sum::<f32>() / (d as f32);
-            let var = h_norm.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / (d as f32);
-            let inv_std = 1.0 / (var + 1e-5).sqrt();
-            for i in 0..d {
-                h_norm[i] = (h_norm[i] - mean) * inv_std * w[i] + b[i];
-            }
+        let mut h_norm = self.normalize_hidden(last_h);
+        if let Some(ad) = &self.adapter {
+            ad.apply_hidden_residual(&mut h_norm);
         }
+        let bias = self.effective_out_bias.as_deref().unwrap_or(&self.out_bias);
         let mut logits = vec![0.0f32; self.embed.rows];
-        self.embed
-            .matvec_add(&h_norm, Some(&self.out_bias), &mut logits);
+        self.embed.matvec_add(&h_norm, Some(bias), &mut logits);
         let lse = logsumexp(&logits);
         (logits, lse)
     }
@@ -1116,6 +1283,8 @@ impl LoadedModelBundle {
                     ln_weight,
                     ln_bias,
                     out_bias,
+                    adapter: None,
+                    effective_out_bias: None,
                 }))
             }
             MODEL_TYPE_TRANSFORMER | MODEL_TYPE_BUNDLE
@@ -1220,15 +1389,275 @@ impl LoadedModelBundle {
             _ => None,
         };
 
+        let personal_adapter = if model_type == MODEL_TYPE_PERSONAL_ADAPTER {
+            let bottleneck_dim = extra;
+            if hidden_dim == 0
+                || vocab_size < 4
+                || bottleneck_dim == 0
+                || bottleneck_dim > MAX_ADAPTER_BOTTLENECK
+            {
+                return Err(ModelError::InvalidHeader);
+            }
+            let meta_str = metadata_json.as_deref().ok_or(ModelError::InvalidSection)?;
+            let metadata: PersonalAdapterMetadata =
+                serde_json::from_str(meta_str).map_err(|_| ModelError::InvalidSection)?;
+            let base_sha = metadata.base_model_sha256.trim().to_ascii_lowercase();
+            if base_sha.len() != 64
+                || !base_sha.bytes().all(|b| b.is_ascii_hexdigit())
+                || !metadata.alpha.is_finite()
+                || !(0.0..=2.0).contains(&metadata.alpha)
+            {
+                return Err(ModelError::InvalidSection);
+            }
+            let w_down = tensors_i8
+                .remove("adapter.w_down")
+                .ok_or(ModelError::MissingTensor("adapter.w_down"))?;
+            let w_up = tensors_i8
+                .remove("adapter.w_up")
+                .ok_or(ModelError::MissingTensor("adapter.w_up"))?;
+            let b_down = tensors_f32
+                .remove("adapter.b_down")
+                .ok_or(ModelError::MissingTensor("adapter.b_down"))?
+                .1;
+            let b_up = tensors_f32
+                .remove("adapter.b_up")
+                .ok_or(ModelError::MissingTensor("adapter.b_up"))?
+                .1;
+            let delta_bias = tensors_f32
+                .remove("adapter.delta_bias")
+                .map(|(_, v)| v)
+                .unwrap_or_else(|| vec![0.0f32; vocab_size]);
+
+            if w_down.rows != bottleneck_dim
+                || w_down.cols != hidden_dim
+                || w_up.rows != hidden_dim
+                || w_up.cols != bottleneck_dim
+                || b_down.len() != bottleneck_dim
+                || b_up.len() != hidden_dim
+                || delta_bias.len() != vocab_size
+            {
+                return Err(ModelError::InvalidSection);
+            }
+            Some(PersonalAdapter {
+                base_model_sha256: base_sha,
+                alpha: metadata.alpha,
+                hidden_dim,
+                bottleneck_dim,
+                vocab_size,
+                w_down,
+                b_down,
+                w_up,
+                b_up,
+                delta_bias,
+                metadata,
+            })
+        } else {
+            None
+        };
+
         Ok(Self {
             context_lm,
             bigram,
+            personal_bigram: BigramTable::default(),
             reranker,
+            personal_adapter,
             metadata_json,
             sha256_hex: sha,
             file_bytes: bytes.len(),
         })
     }
+
+    /// Attaches a parsed `MODEL_TYPE_PERSONAL_ADAPTER` bundle onto this loaded base bundle.
+    /// Verifies `base_model_sha256` and dimensions before mutating state; rejects mismatches cleanly.
+    pub fn attach_personal_adapter(
+        &mut self,
+        adapter_bundle: LoadedModelBundle,
+    ) -> Result<(), ModelError> {
+        let Some(adapter) = adapter_bundle.personal_adapter else {
+            return Err(ModelError::IncompatibleAdapter);
+        };
+        match self.context_lm.as_mut() {
+            Some(ContextLm::Gru(gru)) => {
+                gru.attach_adapter(adapter.clone(), &self.sha256_hex)?;
+            }
+            _ => return Err(ModelError::IncompatibleAdapter),
+        }
+        self.personal_adapter = Some(adapter);
+        self.personal_bigram = adapter_bundle.bigram;
+        Ok(())
+    }
+
+    /// Detaches any active personal adapter and personal archived bigrams, restoring pure base behavior.
+    pub fn detach_personal_adapter(&mut self) {
+        if let Some(ContextLm::Gru(gru)) = self.context_lm.as_mut() {
+            gru.detach_adapter();
+        }
+        self.personal_adapter = None;
+        self.personal_bigram = BigramTable::default();
+    }
+
+    /// Looks up the combined bigram score for `(prev, cand)`, giving personal archived bigrams
+    /// precedence / additive boost over the static base table.
+    pub fn effective_bigram_score(&self, prev: &str, cand: &str) -> f32 {
+        let base_sc = self
+            .bigram
+            .next_map
+            .get(prev)
+            .and_then(|nexts| nexts.iter().find(|(w, _)| w == cand).map(|(_, s)| *s))
+            .unwrap_or(0.0);
+        let personal_sc = self
+            .personal_bigram
+            .next_map
+            .get(prev)
+            .and_then(|nexts| nexts.iter().find(|(w, _)| w == cand).map(|(_, s)| *s))
+            .unwrap_or(0.0);
+        if personal_sc > 0.0 {
+            base_sc.max(personal_sc) + 0.35 * base_sc.min(personal_sc)
+        } else {
+            base_sc
+        }
+    }
+}
+
+/// Encodes a `MODEL_TYPE_PERSONAL_ADAPTER` artifact into deterministic LXMD v1 binary bytes.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_personal_adapter_lxmd(
+    hidden_dim: usize,
+    bottleneck_dim: usize,
+    vocab_size: usize,
+    w_down_f32: &[f32],
+    b_down: &[f32],
+    w_up_f32: &[f32],
+    b_up: &[f32],
+    delta_bias: &[f32],
+    personal_unigrams: &[(String, f32)],
+    personal_bigrams: &[(String, String, f32)],
+    metadata: &PersonalAdapterMetadata,
+) -> Result<Vec<u8>, ModelError> {
+    if hidden_dim == 0
+        || hidden_dim > MAX_DIM
+        || bottleneck_dim == 0
+        || bottleneck_dim > MAX_ADAPTER_BOTTLENECK
+        || !(4..=MAX_VOCAB).contains(&vocab_size)
+        || b_down.len() != bottleneck_dim
+        || b_up.len() != hidden_dim
+        || delta_bias.len() != vocab_size
+        || !metadata.alpha.is_finite()
+        || !(0.0..=2.0).contains(&metadata.alpha)
+    {
+        return Err(ModelError::InvalidHeader);
+    }
+    let w_down = MatrixI8::from_f32(bottleneck_dim, hidden_dim, w_down_f32)?;
+    let w_up = MatrixI8::from_f32(hidden_dim, bottleneck_dim, w_up_f32)?;
+
+    let mut out = Vec::with_capacity(256 * 1024);
+    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(&VERSION.to_le_bytes());
+    out.extend_from_slice(&MODEL_TYPE_PERSONAL_ADAPTER.to_le_bytes());
+    out.extend_from_slice(&1u32.to_le_bytes()); // bit 0: INT8 per-row quantization
+    out.extend_from_slice(&(vocab_size as u32).to_le_bytes());
+    out.extend_from_slice(&(hidden_dim as u32).to_le_bytes());
+    out.extend_from_slice(&1u32.to_le_bytes()); // num_layers
+    out.extend_from_slice(&(bottleneck_dim as u32).to_le_bytes()); // extra = bottleneck_dim
+
+    write_section_i8(&mut out, "adapter.w_down", &w_down);
+    write_section_i8(&mut out, "adapter.w_up", &w_up);
+    write_section_f32(&mut out, "adapter.b_down", &[bottleneck_dim], b_down)?;
+    write_section_f32(&mut out, "adapter.b_up", &[hidden_dim], b_up)?;
+    write_section_f32(&mut out, "adapter.delta_bias", &[vocab_size], delta_bias)?;
+
+    if !personal_unigrams.is_empty() || !personal_bigrams.is_empty() {
+        write_section_bigram(&mut out, personal_unigrams, personal_bigrams)?;
+    }
+
+    let meta_bytes = serde_json::to_vec(metadata).map_err(|_| ModelError::InvalidSection)?;
+    write_section(&mut out, SEC_METADATA_JSON, &meta_bytes);
+    if out.len() > MAX_MODEL_BYTES {
+        return Err(ModelError::TooLarge);
+    }
+    Ok(out)
+}
+
+fn write_section(buf: &mut Vec<u8>, sec_id: u32, payload: &[u8]) {
+    buf.extend_from_slice(&sec_id.to_le_bytes());
+    buf.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+    buf.extend_from_slice(payload);
+}
+
+fn write_section_i8(buf: &mut Vec<u8>, name: &str, mat: &MatrixI8) {
+    let nb = name.as_bytes();
+    let mut p = Vec::with_capacity(2 + nb.len() + 8 + mat.scales.len() * 4 + mat.data.len());
+    p.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+    p.extend_from_slice(nb);
+    p.extend_from_slice(&(mat.rows as u32).to_le_bytes());
+    p.extend_from_slice(&(mat.cols as u32).to_le_bytes());
+    for &s in &mat.scales {
+        p.extend_from_slice(&s.to_le_bytes());
+    }
+    for &q in &mat.data {
+        p.push(q as u8);
+    }
+    write_section(buf, SEC_TENSOR_I8_ROW, &p);
+}
+
+fn write_section_f32(
+    buf: &mut Vec<u8>,
+    name: &str,
+    dims: &[usize],
+    values: &[f32],
+) -> Result<(), ModelError> {
+    if values.iter().any(|v| !v.is_finite()) {
+        return Err(ModelError::NonFiniteWeight);
+    }
+    let nb = name.as_bytes();
+    let mut p = Vec::with_capacity(2 + nb.len() + 1 + dims.len() * 4 + values.len() * 4);
+    p.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+    p.extend_from_slice(nb);
+    p.push(dims.len() as u8);
+    for &d in dims {
+        p.extend_from_slice(&(d as u32).to_le_bytes());
+    }
+    for &v in values {
+        p.extend_from_slice(&v.to_le_bytes());
+    }
+    write_section(buf, SEC_TENSOR_F32, &p);
+    Ok(())
+}
+
+fn write_section_bigram(
+    buf: &mut Vec<u8>,
+    unigrams: &[(String, f32)],
+    bigrams: &[(String, String, f32)],
+) -> Result<(), ModelError> {
+    if unigrams.len() > MAX_UNIGRAMS || bigrams.len() > MAX_BIGRAMS {
+        return Err(ModelError::InvalidSection);
+    }
+    let mut p = Vec::with_capacity(8 + unigrams.len() * 16 + bigrams.len() * 24);
+    p.extend_from_slice(&(unigrams.len() as u32).to_le_bytes());
+    p.extend_from_slice(&(bigrams.len() as u32).to_le_bytes());
+    for (w, lp) in unigrams {
+        if !lp.is_finite() || w.len() > MAX_TOKEN_BYTES {
+            return Err(ModelError::InvalidSection);
+        }
+        let wb = w.as_bytes();
+        p.extend_from_slice(&(wb.len() as u16).to_le_bytes());
+        p.extend_from_slice(wb);
+        p.extend_from_slice(&lp.to_le_bytes());
+    }
+    for (prev, next, sc) in bigrams {
+        if !sc.is_finite() || prev.len() > MAX_TOKEN_BYTES || next.len() > MAX_TOKEN_BYTES {
+            return Err(ModelError::InvalidSection);
+        }
+        let pb = prev.as_bytes();
+        let nb = next.as_bytes();
+        p.extend_from_slice(&(pb.len() as u16).to_le_bytes());
+        p.extend_from_slice(pb);
+        p.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+        p.extend_from_slice(nb);
+        p.extend_from_slice(&sc.to_le_bytes());
+    }
+    write_section(buf, SEC_BIGRAM_TABLE, &p);
+    Ok(())
 }
 
 fn constant_time_eq_ascii_lower(a_lower: &[u8], b_any_case: &[u8]) -> bool {
@@ -1738,6 +2167,162 @@ mod tests {
         assert!(matches!(
             LoadedModelBundle::from_bytes(&valid, Some(&sha[..63])),
             Err(ModelError::HashMismatch)
+        ));
+    }
+
+    #[test]
+    fn personal_adapter_roundtrip_zero_identity_and_sha_binding() {
+        let vocab: Vec<String> = ["<pad>", "<unk>", "<bos>", "<eos>", "公", "式", "共", "识"]
+            .into_iter()
+            .map(ToOwned::to_owned)
+            .collect();
+        let mut char_to_id = HashMap::new();
+        for (i, tok) in vocab.iter().enumerate() {
+            if tok.chars().count() == 1 {
+                if let Some(ch) = tok.chars().next() {
+                    char_to_id.insert(ch, i);
+                }
+            }
+        }
+        let d = 8usize;
+        let v = vocab.len();
+        let mk = |r: usize, c: usize, seed: f32| -> MatrixI8 {
+            let vals: Vec<f32> = (0..r * c)
+                .map(|i| (((i as f32) * seed).sin()) * 0.25)
+                .collect();
+            MatrixI8::from_f32(r, c, &vals).unwrap()
+        };
+        let base_gru = ContextGruModel {
+            vocab,
+            char_to_id,
+            hidden_dim: d,
+            embed: mk(v, d, 0.7),
+            layers: vec![GruLayer {
+                w_ih: mk(3 * d, d, 0.3),
+                w_hh: mk(3 * d, d, 0.5),
+                b_ih: vec![0.0; 3 * d],
+                b_hh: vec![0.0; 3 * d],
+            }],
+            ln_weight: Some(vec![1.0; d]),
+            ln_bias: Some(vec![0.0; d]),
+            out_bias: vec![0.0; v],
+            adapter: None,
+            effective_out_bias: None,
+        };
+        let base_sha = "a".repeat(64);
+        let mut bundle = LoadedModelBundle {
+            context_lm: Some(ContextLm::Gru(base_gru)),
+            bigram: BigramTable::default(),
+            personal_bigram: BigramTable::default(),
+            reranker: None,
+            personal_adapter: None,
+            metadata_json: None,
+            sha256_hex: base_sha.clone(),
+            file_bytes: 128,
+        };
+
+        let base_prefix = bundle.context_lm.as_ref().unwrap().encode_prefix("公");
+        let base_scores = bundle.context_lm.as_ref().unwrap().score_candidates(
+            &base_prefix,
+            &["式", "识"],
+            Duration::from_millis(50),
+        );
+
+        // 1. Zero-initialized adapter MUST preserve exact base scores
+        let meta = PersonalAdapterMetadata {
+            schema: "lexora-personal-adapter-v1".to_owned(),
+            base_model_sha256: base_sha.clone(),
+            alpha: 1.0,
+            version: "test-zero".to_owned(),
+            created_unix_sec: 1_700_000_000,
+            archived_samples: 0,
+            train_steps: 0,
+            ema_decay: 0.7,
+        };
+        let zero_bytes = encode_personal_adapter_lxmd(
+            d,
+            4,
+            v,
+            &vec![0.0; 4 * d],
+            &[0.0; 4],
+            &vec![0.0; d * 4],
+            &vec![0.0; d],
+            &vec![0.0; v],
+            &[],
+            &[("团队".to_owned(), "共识".to_owned(), 2.5)],
+            &meta,
+        )
+        .unwrap();
+        let zero_bundle = LoadedModelBundle::from_bytes(&zero_bytes, None).unwrap();
+        bundle.attach_personal_adapter(zero_bundle).unwrap();
+        let zero_prefix = bundle.context_lm.as_ref().unwrap().encode_prefix("公");
+        let zero_scores = bundle.context_lm.as_ref().unwrap().score_candidates(
+            &zero_prefix,
+            &["式", "识"],
+            Duration::from_millis(50),
+        );
+        assert_eq!(base_scores, zero_scores);
+        assert!(bundle.effective_bigram_score("团队", "共识") >= 2.5);
+
+        // 2. Non-zero delta_bias boosts target token deterministically and detach restores base
+        let mut delta_bias = vec![0.0f32; v];
+        delta_bias[5] = 2.0; // boost "式"
+        let active_bytes = encode_personal_adapter_lxmd(
+            d,
+            4,
+            v,
+            &vec![0.1; 4 * d],
+            &[0.0; 4],
+            &vec![0.05; d * 4],
+            &vec![0.0; d],
+            &delta_bias,
+            &[],
+            &[],
+            &meta,
+        )
+        .unwrap();
+        let active_bundle = LoadedModelBundle::from_bytes(&active_bytes, None).unwrap();
+        bundle.attach_personal_adapter(active_bundle).unwrap();
+        let active_prefix = bundle.context_lm.as_ref().unwrap().encode_prefix("公");
+        let active_scores = bundle.context_lm.as_ref().unwrap().score_candidates(
+            &active_prefix,
+            &["式", "识"],
+            Duration::from_millis(50),
+        );
+        assert!(active_scores[0] > base_scores[0]);
+
+        bundle.detach_personal_adapter();
+        let detached_prefix = bundle.context_lm.as_ref().unwrap().encode_prefix("公");
+        let detached_scores = bundle.context_lm.as_ref().unwrap().score_candidates(
+            &detached_prefix,
+            &["式", "识"],
+            Duration::from_millis(50),
+        );
+        assert_eq!(base_scores, detached_scores);
+
+        // 3. Wrong base_model_sha256 MUST be rejected cleanly
+        let bad_meta = PersonalAdapterMetadata {
+            base_model_sha256: "b".repeat(64),
+            ..meta
+        };
+        let bad_bytes = encode_personal_adapter_lxmd(
+            d,
+            4,
+            v,
+            &vec![0.0; 4 * d],
+            &[0.0; 4],
+            &vec![0.0; d * 4],
+            &vec![0.0; d],
+            &vec![0.0; v],
+            &[],
+            &[],
+            &bad_meta,
+        )
+        .unwrap();
+        let bad_bundle = LoadedModelBundle::from_bytes(&bad_bytes, None).unwrap();
+        assert!(matches!(
+            bundle.attach_personal_adapter(bad_bundle),
+            Err(ModelError::IncompatibleAdapter)
         ));
     }
 }

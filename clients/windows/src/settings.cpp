@@ -2,6 +2,7 @@
 #include "candidate_window.h"
 #include "learning_log.h"
 #include "learning_scope.h"
+#include "personal_adapter.h"
 #include "updater.h"
 #include "version.h"
 
@@ -40,7 +41,7 @@ enum Page : int { kLook, kInput, kPrivacy, kLearning, kSync, kAbout, kPageCount 
 const wchar_t* const kPageNames[kPageCount] = {L"外观", L"输入", L"隐私与学习", L"学习进度", L"词库与同步", L"关于"};
 
 enum class Kind { Nav, Segment, Toggle, Push, Danger };
-enum class Action { None, Clear, RefreshLog, CheckUpdate, InstallUpdate };
+enum class Action { None, Clear, RefreshLog, CheckUpdate, InstallUpdate, ImportAdapter, RemoveAdapter, ExportHabits };
 
 struct Control {
     HWND hwnd = nullptr;
@@ -153,7 +154,10 @@ struct Ui {
     size_t update_row = static_cast<size_t>(-1);
     size_t check_btn = static_cast<size_t>(-1);
     size_t install_btn = static_cast<size_t>(-1);
+    size_t adapter_row = static_cast<size_t>(-1);
+    size_t adapter_remove_btn = static_cast<size_t>(-1);
     UpdateState updater;
+    lexora_adapter::AdapterStatus adapter;
     lexora_learning::Summary learning;
     lexora_ui::CandidateWindow preview;
 };
@@ -405,17 +409,21 @@ void build_model(Ui& ui) {
     add_push(ui, r, L"清空…", Kind::Danger, Action::Clear, true);
     add_row(ui, kLearning, RowKind::LearnLog, L"最近学到的词条");
 
-    // 词库与同步: shown honestly as not wired up yet.
-    r = add_row(ui, kSync, RowKind::Banner, L"桌面 Alpha 还没接上这一页",
-                L"加密词库和端到端加密同步的核心已写好，但还没接进 Windows 版。下面的按钮现在不可用。");
-    ui.rows[r].warn = true;
-    r = add_row(ui, kSync, RowKind::Setting, L"本机加密词库", L"导入 TXT、CSV、JSON 或 Rime 词典，导入前先预览");
+    // 词库与同步：已接入个人习惯模型导入与习惯导出；完整词库同步待后续版本接入
+    add_row(ui, kSync, RowKind::Banner, L"个人习惯模型已支持本机导入与热切换",
+            L"可在此导入自托管 VPS 训练的 PersonalAdapter (.lxmd) 或导出本机脱敏习惯 JSONL；端到端词库同步将在后续版本接入。");
+    ui.adapter_row = add_row(ui, kSync, RowKind::Setting, L"个人习惯模型（PersonalAdapter）", ui.adapter.summary);
+    add_push(ui, ui.adapter_row, L"导入模型…", Kind::Push, Action::ImportAdapter, true);
+    add_push(ui, ui.adapter_row, L"移除", Kind::Danger, Action::RemoveAdapter, ui.adapter.installed);
+    ui.adapter_remove_btn = ui.controls.size() - 1;
+    r = add_row(ui, kSync, RowKind::Setting, L"导出本机习惯数据",
+                L"将本机已确认学习词条导出为脱敏 JSONL，可直接放入自托管 1C2G VPS 归档训练");
+    add_push(ui, r, L"导出 JSONL…", Kind::Push, Action::ExportHabits, true);
+    r = add_row(ui, kSync, RowKind::Setting, L"本机加密词库", L"导入 TXT、CSV、JSON 或 Rime 词典（即将接入）");
     add_push(ui, r, L"导入…", Kind::Push, Action::None, false);
     add_push(ui, r, L"导出…", Kind::Push, Action::None, false);
-    r = add_row(ui, kSync, RowKind::Setting, L"同步", L"只同步词库，端到端加密，服务器由你自己部署");
+    r = add_row(ui, kSync, RowKind::Setting, L"端到端加密同步", L"只同步词库，端到端加密，服务器由你自己部署（即将接入）");
     add_push(ui, r, L"连接服务器…", Kind::Push, Action::None, false);
-    r = add_row(ui, kSync, RowKind::Setting, L"恢复密钥", L"所有设备都丢了时用它找回词库");
-    add_push(ui, r, L"生成…", Kind::Push, Action::None, false);
 
     // 关于
     add_row(ui, kAbout, RowKind::Setting, L"Lexora 拼音",
@@ -1448,6 +1456,53 @@ void on_click(Ui& ui, size_t index) {
                                                              : L"学习记录暂无法读取，本机数据未修改。";
                 ui.status_page = ui.page;
                 layout(ui);
+            } else if (ctl.action == Action::ImportAdapter) {
+                std::wstring chosen;
+                if (!lexora_adapter::pick_adapter_open_path(ui.hwnd, chosen)) return;
+                const auto res = lexora_adapter::import_adapter_file(chosen);
+                ui.adapter = lexora_adapter::load_status();
+                if (ui.adapter_row < ui.rows.size()) ui.rows[ui.adapter_row].sub = ui.adapter.summary;
+                if (ui.adapter_remove_btn < ui.controls.size()) {
+                    ui.controls[ui.adapter_remove_btn].enabled = ui.adapter.installed;
+                    if (ui.controls[ui.adapter_remove_btn].hwnd) {
+                        EnableWindow(ui.controls[ui.adapter_remove_btn].hwnd, ui.adapter.installed ? TRUE : FALSE);
+                    }
+                }
+                ui.status = res.message;
+                ui.status_page = ui.page;
+                if (!res.ok) {
+                    MessageBoxW(ui.hwnd, res.message.c_str(), kAppTitle, MB_OK | MB_ICONWARNING);
+                }
+                layout(ui);
+            } else if (ctl.action == Action::RemoveAdapter) {
+                const int answer = MessageBoxW(
+                    ui.hwnd,
+                    L"移除已导入的个人习惯模型？\n输入法会立即回退到纯通用基座模型，本机加密词频日志不受影响。",
+                    kAppTitle, MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2);
+                if (answer != IDOK) return;
+                const auto res = lexora_adapter::remove_adapter();
+                ui.adapter = lexora_adapter::load_status();
+                if (ui.adapter_row < ui.rows.size()) ui.rows[ui.adapter_row].sub = ui.adapter.summary;
+                if (ui.adapter_remove_btn < ui.controls.size()) {
+                    ui.controls[ui.adapter_remove_btn].enabled = false;
+                    if (ui.controls[ui.adapter_remove_btn].hwnd) {
+                        EnableWindow(ui.controls[ui.adapter_remove_btn].hwnd, FALSE);
+                    }
+                }
+                ui.status = res.message;
+                ui.status_page = ui.page;
+                layout(ui);
+            } else if (ctl.action == Action::ExportHabits) {
+                ui.learning = lexora_learning::load_summary();
+                std::wstring dst;
+                if (!lexora_adapter::pick_habits_save_path(ui.hwnd, dst)) return;
+                const auto res = lexora_adapter::export_habits_jsonl(dst, ui.learning);
+                ui.status = res.message;
+                ui.status_page = ui.page;
+                if (!res.ok) {
+                    MessageBoxW(ui.hwnd, res.message.c_str(), kAppTitle, MB_OK | MB_ICONINFORMATION);
+                }
+                layout(ui);
             } else if (ctl.action == Action::Clear) {
                 const int answer = MessageBoxW(ui.hwnd,
                                                L"清空已记录的学习日志和词频？\n本机加密日志会立刻删除，正在使用的应用会在下一次按键时清空内存词频，无法撤销。",
@@ -1483,6 +1538,7 @@ LRESULT CALLBACK settings_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
             ui->dpi = window_dpi(window);
             apply_theme(*ui);
             make_fonts(*ui);
+            ui->adapter = lexora_adapter::load_status();
             build_model(*ui);
             ui->learning = lexora_learning::load_summary();
             create_controls(*ui);

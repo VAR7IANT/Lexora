@@ -322,7 +322,66 @@ impl Session {
     ) -> Result<(), SessionError> {
         self.intelligence
             .load_model_file_verified(path, expected_sha256)
-            .map_err(|_| SessionError::BadArgument)
+            .map_err(|_| SessionError::BadArgument)?;
+        self.try_attach_verified_personal_adapter(path);
+        Ok(())
+    }
+
+    /// Best-effort attaches a SHA-256 + `base_model_sha256` verified `personal-adapter.lxmd`
+    /// from the user's Lexora models directory or alongside the base model file.
+    /// Any missing, corrupt, or mismatched adapter is silently ignored so base inference stays intact.
+    fn try_attach_verified_personal_adapter(&mut self, base_model_path: &Path) {
+        let mut search_dirs = Vec::with_capacity(2);
+        #[cfg(windows)]
+        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+            if !local_app_data.trim().is_empty() {
+                search_dirs.push(
+                    std::path::PathBuf::from(local_app_data)
+                        .join("Lexora")
+                        .join("models"),
+                );
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+                if !xdg.trim().is_empty() {
+                    search_dirs.push(std::path::PathBuf::from(xdg).join("lexora").join("models"));
+                }
+            } else if let Ok(home) = std::env::var("HOME") {
+                if !home.trim().is_empty() {
+                    search_dirs.push(
+                        std::path::PathBuf::from(home)
+                            .join(".local")
+                            .join("share")
+                            .join("lexora")
+                            .join("models"),
+                    );
+                }
+            }
+        }
+        if let Some(parent) = base_model_path.parent() {
+            search_dirs.push(parent.to_path_buf());
+        }
+
+        for dir in search_dirs {
+            let adapter_path = dir.join("personal-adapter.lxmd");
+            let sha_path = dir.join("personal-adapter.sha256");
+            let Ok(sha_raw) = std::fs::read_to_string(&sha_path) else {
+                continue;
+            };
+            let sha = sha_raw.split_whitespace().next().unwrap_or("");
+            if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+                continue;
+            }
+            if self
+                .intelligence
+                .load_personal_adapter_file(&adapter_path, Some(sha))
+                .is_ok()
+            {
+                break;
+            }
+        }
     }
 
     pub(crate) fn set_context(&mut self, text: Option<&str>) {

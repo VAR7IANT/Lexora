@@ -639,11 +639,16 @@ private:
                 static_cast<uint32_t>(mp_utf8.size()),
                 reinterpret_cast<const uint8_t*>(sha.data()),
                 static_cast<uint32_t>(sha.size()));
+            adapter_generation_ = read_setting(L"AdapterGen");
         } catch (...) {}
     }
 
     void sync_algorithm_options() noexcept {
         if (!session_) return;
+        const DWORD adapter_gen = read_setting(L"AdapterGen");
+        if (adapter_gen != adapter_generation_) {
+            load_bundled_model_if_present();
+        }
         const uint32_t intel = read_setting(L"IntelligenceOff") == 0 ? 1u : 0u;
         const uint32_t fuzzy = read_setting(L"FuzzyPinyin") != 0 ? 1u : 0u;
         const uint32_t trad = read_setting(L"Traditional") != 0 ? 1u : 0u;
@@ -1170,6 +1175,7 @@ private:
     ComPtr<ITfRange> undo_range_;
     uint64_t focus_generation_ = 0;
     DWORD clear_generation_ = 0;
+    DWORD adapter_generation_ = 0;
 };
 }  // namespace
 

@@ -9,12 +9,12 @@ Lexora 使用确定性、固定算子、零任意代码执行的 `LXMD v1` 二�
 | ---: | --- | --- | --- |
 | 0 | `[u8; 4]` | `magic` | 固定为 `"LXMD"` |
 | 4 | `u32` | `version` | 固定为 `1` |
-| 8 | `u32` | `model_type` | `1=ContextGru`, `2=ContextTransformer`, `3=RerankerMlp`, `4=BigramLm`, `5=CombinedBundle` |
+| 8 | `u32` | `model_type` | `1=ContextGru`, `2=ContextTransformer`, `3=RerankerMlp`, `4=BigramLm`, `5=CombinedBundle`, `6=PersonalAdapter` |
 | 12 | `u32` | `flags` | Bit 0: 矩阵使用逐行对称 INT8 量化 (`scale[r] * i8`) |
 | 16 | `u32` | `vocab_size` | 词表大小（上限 `65536`） |
 | 20 | `u32` | `hidden_dim` | 隐藏维度（上限 `1024`） |
 | 24 | `u32` | `num_layers` | 层数（上限 `12`） |
-| 28 | `u32` | `extra` | Transformer 头数 / Reranker 特征维 / Bundle 子节数 |
+| 28 | `u32` | `extra` | Transformer 头数 / Reranker 特征维 / Bundle 子节数 / PersonalAdapter 瓶颈维 `bottleneck_dim`（上限 `256`） |
 
 ### 段序列（Section Stream）
 紧随文件头之后为若干段，每段格式：
@@ -36,3 +36,15 @@ Lexora 使用确定性、固定算子、零任意代码执行的 `LXMD v1` 二�
 2. **严格边界校验**：加载前验证魔数、版本、维度上限与段长度，防止畸形文件触发 OOM 或越界。
 3. **数值安全**：所有浮点参数与推理输出均检查 `is_finite()`；出现异常或超时立即自动回退至传统规则与原生 librime。
 4. **零代码执行**：不包含任何脚本、字节码、pickle 或动态算子图。
+
+## 3. `PersonalAdapter` (`model_type = 6`) 约定
+
+用于在冻结通用基座（如 `lexora-context-lm-v3`）之上叠加低秩个性化残差，体积极小（通常 100–200 KiB）且推理增耗低于 0.05 ms：
+
+- **必选张量**：
+  - `SEC_TENSOR_I8_ROW`: `"adapter.w_down"` `[bottleneck_dim, hidden_dim]`、`"adapter.w_up"` `[hidden_dim, bottleneck_dim]`
+  - `SEC_TENSOR_F32`: `"adapter.b_down"` `[bottleneck_dim]`、`"adapter.b_up"` `[hidden_dim]`
+- **可选张量 / 段**：
+  - `SEC_TENSOR_F32`: `"adapter.delta_bias"` `[vocab_size]`（加载时合并入基座 `out_bias`，运行期零开销）
+  - `SEC_BIGRAM_TABLE`: 个人归档高频搭配与 OOV 词对
+- **必选元数据 (`SEC_METADATA_JSON`)**：必须包含 `base_model_sha256`（64 位小写 hex）与缩放系数 `alpha`（`0.0..=2.0`）。客户端挂接时强制执行常量时间 `base_model_sha256` 一致性核对，基座不匹配即拒绝加载并回退纯基座。

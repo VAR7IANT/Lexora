@@ -4,6 +4,14 @@
 
 ## [未发布]
 
+## [0.1.0-alpha.11] - 2026-12-07（内测第十一版）
+
+### 新增与改进（个人习惯模型 PersonalAdapter 与软件内导入热加载）
+
+- **冻结基座个人习惯模型（`LXMD v1 model_type=6`）**：扩展 `core/intelligence` 与 `models/schemas/lxmd-v1.md`，支持在冻结的 `v3_gru_6m_kd` 通用基座之上叠加低秩瓶颈残差 `PersonalAdapter`（约 56–160 KiB INT8）与个人归档 Bigram；强制绑定 `base_model_sha256` 并零开销合并 `delta_bias`，异常或基座不匹配时自动回退纯基座。
+- **Windows 设置内一键导入 / 移除与零重启热加载**：在 `Lexora 设置 → 词库与同步` 接入「个人习惯模型（PersonalAdapter）」管理与「导出本机习惯数据（JSONL）」。导入时强制校验 LXMD v1 格式、基座 SHA-256 绑定与文件哈希并原子写入 `%LOCALAPPDATA%\Lexora\models\personal-adapter.lxmd`，通过 `AdapterGen` 通知所有运行中的应用在下一次按键/切焦点时自动热切换，无需重启软件或系统。
+- **纯 Rust 1C2G VPS 习惯归档与增量训练单二进制（`lexora-personal-trainer`）**：新增独立 crate 与一键部署脚本 `deploy/personal-trainer/install-vps.sh`、本地一键拉取验签脚本 `scripts/pull-personal-adapter.ps1` / `.sh`；内含 SQLite WAL 分层去重归档、二次隐私敏感内容过滤、30 天半衰期衰减、冻结基座特征缓存、LwF 通用回放防遗忘、双门禁自动质检与 Ed25519 签名校验。
+
 ## [0.1.0-alpha.10] - 2026-12-06（内测第十版）
 
 ### 新增与改进（全场景即时学习）

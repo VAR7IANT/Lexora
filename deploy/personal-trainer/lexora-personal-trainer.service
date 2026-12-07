@@ -1,0 +1,42 @@
+[Unit]
+Description=Lexora Personal Habit Archiver & Frozen-Base Adapter Trainer (1C2G Polite Worker)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=lexora-trainer
+Group=lexora-trainer
+WorkingDirectory=/var/lib/lexora-trainer
+
+# Polite 1C2G VPS resource ceilings (avoids CPU steal / host throttling / OOM)
+Nice=19
+IOSchedulingClass=idle
+CPUQuota=60%
+MemoryMax=512M
+MemoryHigh=384M
+
+# Hardening
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/lexora-trainer
+
+# Step 1: Ingest any newly dropped JSONL habit batches from inbox
+ExecStartPre=/bin/sh -c 'for f in /var/lib/lexora-trainer/inbox/*.jsonl; do [ -e "$f" ] || continue; /usr/local/bin/lexora-personal-trainer ingest --db /var/lib/lexora-trainer/habits.sqlite3 --input "$f" && mv "$f" "/var/lib/lexora-trainer/inbox/processed/$(date +%s)-$(basename "$f")"; done'
+
+# Step 2: Run incremental frozen-base Adapter training + dual quality gate + Ed25519 signing
+ExecStart=/usr/local/bin/lexora-personal-trainer train \
+  --db /var/lib/lexora-trainer/habits.sqlite3 \
+  --base-model /var/lib/lexora-trainer/base/v3_gru_6m_kd_20261206_113634.lxmd \
+  --base-sha256 da784f6ec3d0164a9e294d0a18ba15c63826fef43ece3015995348f564ab26bf \
+  --out-dir /var/lib/lexora-trainer/artifacts \
+  --gate-tsv /var/lib/lexora-trainer/base/homophone_context.tsv \
+  --signing-key /var/lib/lexora-trainer/keys/adapter_signing.key \
+  --steps 200 \
+  --batch-size 16 \
+  --bottleneck 64 \
+  --lr 0.0008 \
+  --lambda-kl 1.5 \
+  --ema-decay 0.70 \
+  --max-seconds 600

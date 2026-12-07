@@ -6,7 +6,7 @@
 
 #include <string>
 
-#define LEXORA_VERSION_W L"0.1.0-alpha.10"
+#define LEXORA_VERSION_W L"0.1.0-alpha.11"
 
 // build.ps1 writes build_info.h (short git commit) next to the objects; a build
 // without it (no git checkout) simply shows no commit.

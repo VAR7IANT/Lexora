@@ -28,8 +28,9 @@ pub use detector::{detect_protected_entity, EntityKind};
 pub use lexicon::{Domain, DomainLexicon};
 pub use mixed::{canonical_english, join_mixed_tokens, segment_mixed, MixedPlan, MixedSegment};
 pub use model::{
-    ContextLm, LmPrefixCache, LoadedModelBundle, ModelError, ModelManifest, PrefixCache,
-    TransformerPrefixCache,
+    encode_personal_adapter_lxmd, ContextGruModel, ContextLm, LmPrefixCache, LoadedModelBundle,
+    ModelError, ModelManifest, PersonalAdapter, PersonalAdapterMetadata, PrefixCache,
+    TransformerPrefixCache, MODEL_TYPE_PERSONAL_ADAPTER,
 };
 pub use personal::PersonalLearner;
 pub use pinyin::{
@@ -148,7 +149,46 @@ impl IntelligencePipeline {
 
     pub fn unload_model(&mut self) {
         self.model = None;
-        self.prefix_cache = None;
+        self.clear_caches();
+    }
+
+    /// Loads and attaches a `MODEL_TYPE_PERSONAL_ADAPTER` LXMD v1 file onto the active base model.
+    /// Rejects base SHA-256 or dimension mismatches without disrupting the base model.
+    pub fn load_personal_adapter_file(
+        &mut self,
+        path: &Path,
+        expected_sha256: Option<&str>,
+    ) -> Result<(), ModelError> {
+        let Some(base) = self.model.as_mut() else {
+            return Err(ModelError::IncompatibleAdapter);
+        };
+        let adapter_bundle = LoadedModelBundle::load_file(path, expected_sha256)?;
+        base.attach_personal_adapter(adapter_bundle)?;
+        self.clear_caches();
+        Ok(())
+    }
+
+    /// Loads and attaches a `MODEL_TYPE_PERSONAL_ADAPTER` LXMD v1 buffer onto the active base model.
+    pub fn load_personal_adapter_bytes(
+        &mut self,
+        bytes: &[u8],
+        expected_sha256: Option<&str>,
+    ) -> Result<(), ModelError> {
+        let Some(base) = self.model.as_mut() else {
+            return Err(ModelError::IncompatibleAdapter);
+        };
+        let adapter_bundle = LoadedModelBundle::from_bytes(bytes, expected_sha256)?;
+        base.attach_personal_adapter(adapter_bundle)?;
+        self.clear_caches();
+        Ok(())
+    }
+
+    /// Detaches any active personal adapter, restoring pure base model inference immediately.
+    pub fn unload_personal_adapter(&mut self) {
+        if let Some(base) = self.model.as_mut() {
+            base.detach_personal_adapter();
+        }
+        self.clear_caches();
     }
 
     /// Updates short-term in-memory context (strictly cleared in privacy/sensitive contexts).
@@ -585,11 +625,10 @@ impl IntelligencePipeline {
         if self.config.context_rerank {
             if let Some(bundle) = &self.model {
                 if let Some(prev) = prev_word {
-                    if let Some(nexts) = bundle.bigram.next_map.get(prev) {
-                        for cand in &mut pool {
-                            if let Some((_, sc)) = nexts.iter().find(|(w, _)| w == &cand.text) {
-                                cand.bigram_score = *sc;
-                            }
+                    for cand in &mut pool {
+                        let sc = bundle.effective_bigram_score(prev, &cand.text);
+                        if sc > 0.0 {
+                            cand.bigram_score = sc;
                         }
                     }
                 }

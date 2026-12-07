@@ -205,7 +205,7 @@ if ($Smoke) {
       'PASS uninstall and COM unregistration', 'PENDING interactive host input and candidate UI') -join "`r`n"
     [IO.File]::WriteAllText("$Release\Windows-smoke.txt", "$SmokeLines`r`n", [Text.UTF8Encoding]::new($false))
 }
-Copy-Item "$Repo\docs\windows-install-alpha10.md" "$Release\Windows-install.md"
+Copy-Item "$Repo\docs\windows-install-alpha11.md" "$Release\Windows-install.md"
 $SumLines = Get-ChildItem -File $Release | Where-Object { $_.Name -ne 'SHA256SUMS.txt' } | Sort-Object Name | ForEach-Object {
     $Hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
     "$Hash  $($_.Name)"

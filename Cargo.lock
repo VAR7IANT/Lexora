@@ -893,6 +893,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "lexora-personal-trainer"
+version = "0.1.0"
+dependencies = [
+ "ed25519-dalek",
+ "lexora-intelligence",
+ "rand_core 0.6.4",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "zeroize",
+]
+
+[[package]]
 name = "lexora-rime"
 version = "0.1.0"
 dependencies = [
