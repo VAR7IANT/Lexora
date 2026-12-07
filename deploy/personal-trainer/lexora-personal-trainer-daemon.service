@@ -1,0 +1,46 @@
+[Unit]
+Description=Lexora Personal Habit Archiver & Real-Time Frozen-Base Adapter Daemon (1C2G Polite)
+After=network-online.target
+
+[Service]
+Type=simple
+User=lexora-trainer
+Group=lexora-trainer
+WorkingDirectory=/var/lib/lexora-trainer
+Restart=always
+RestartSec=15
+
+# Polite 1C2G VPS resource ceilings (0% idle CPU, ~15-20MB idle RAM, <= 60% CPU during brief bursts)
+Nice=19
+IOSchedulingClass=idle
+CPUQuota=60%
+MemoryMax=512M
+MemoryHigh=384M
+
+# Hardening
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/lexora-trainer
+
+ExecStart=/usr/local/bin/lexora-personal-trainer daemon \
+  --inbox /var/lib/lexora-trainer/inbox \
+  --db /var/lib/lexora-trainer/habits.sqlite3 \
+  --base-model /var/lib/lexora-trainer/base/base.lxmd \
+  --base-sha256 da784f6ec3d0164a9e294d0a18ba15c63826fef43ece3015995348f564ab26bf \
+  --out-dir /var/lib/lexora-trainer/artifacts \
+  --gate-tsv /var/lib/lexora-trainer/base/homophone_context.tsv \
+  --signing-key /var/lib/lexora-trainer/keys/adapter_signing.key \
+  --interval-secs 30 \
+  --min-new-events 5 \
+  --steps 120 \
+  --batch-size 16 \
+  --bottleneck 64 \
+  --lr 0.0008 \
+  --lambda-kl 1.5 \
+  --ema-decay 0.70 \
+  --max-seconds 300
+
+[Install]
+WantedBy=multi-user.target
