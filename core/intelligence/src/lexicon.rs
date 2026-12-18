@@ -219,6 +219,80 @@ static BUILTIN_ENTRIES: &[(&str, &str, Domain, f32)] = &[
     ("can yu", "参与", Domain::Everyday, 11.3),
     ("jing shen", "精神", Domain::Everyday, 11.3),
     ("fang fa", "方法", Domain::Everyday, 11.6),
+    // === Modern Mainland Simplified everyday & digital-life vocabulary ===
+    ("suo yi", "所以", Domain::Everyday, 11.7),
+    ("ke yi", "可以", Domain::Everyday, 11.7),
+    ("shen me", "什么", Domain::Everyday, 11.8),
+    ("zen me", "怎么", Domain::Everyday, 11.8),
+    ("gan ma", "干嘛", Domain::Everyday, 11.2),
+    ("zai gan ma", "在干嘛", Domain::Everyday, 11.3),
+    ("ni zai gan ma", "你在干嘛", Domain::Everyday, 11.4),
+    ("mei guan xi", "没关系", Domain::Everyday, 11.6),
+    ("dui bu qi", "对不起", Domain::Everyday, 11.6),
+    ("bu zhi dao", "不知道", Domain::Everyday, 11.7),
+    ("hao de", "好的", Domain::Everyday, 11.6),
+    ("hao ba", "好吧", Domain::Everyday, 11.3),
+    ("mei shi", "没事", Domain::Everyday, 11.4),
+    ("sui bian", "随便", Domain::Everyday, 11.3),
+    ("mei wen ti", "没问题", Domain::Everyday, 11.5),
+    ("zhi fu bao", "支付宝", Domain::Everyday, 11.4),
+    ("xiao cheng xu", "小程序", Domain::SoftwareEng, 11.3),
+    ("peng you quan", "朋友圈", Domain::Everyday, 11.4),
+    ("gong zhong hao", "公众号", Domain::Everyday, 11.3),
+    ("er wei ma", "二维码", Domain::Everyday, 11.5),
+    ("yan zheng ma", "验证码", Domain::Everyday, 11.5),
+    ("jie tu", "截图", Domain::Office, 11.3),
+    ("lu ping", "录屏", Domain::Office, 11.1),
+    ("chong dian bao", "充电宝", Domain::Everyday, 11.2),
+    ("wai mai", "外卖", Domain::Everyday, 11.4),
+    ("kuai di", "快递", Domain::Everyday, 11.4),
+    ("gao tie", "高铁", Domain::Everyday, 11.4),
+    ("di tie", "地铁", Domain::Everyday, 11.4),
+    ("da che", "打车", Domain::Everyday, 11.3),
+    ("dao hang", "导航", Domain::Everyday, 11.2),
+    ("da ka", "打卡", Domain::Office, 11.2),
+    ("jia ban", "加班", Domain::Office, 11.3),
+    ("kai hui", "开会", Domain::Office, 11.5),
+    ("chu chai", "出差", Domain::Office, 11.2),
+    ("qing jia", "请假", Domain::Office, 11.2),
+    ("zhou mo", "周末", Domain::Everyday, 11.5),
+    ("fang jia", "放假", Domain::Everyday, 11.3),
+    ("xia dan", "下单", Domain::Everyday, 11.2),
+    ("tui kuan", "退款", Domain::Everyday, 11.2),
+    ("bao you", "包邮", Domain::Everyday, 11.0),
+    ("xing jia bi", "性价比", Domain::Everyday, 11.3),
+    ("kao pu", "靠谱", Domain::Everyday, 11.3),
+    ("gei li", "给力", Domain::Everyday, 11.1),
+    ("li hai", "厉害", Domain::Everyday, 11.4),
+    ("shou dao", "收到", Domain::Everyday, 11.5),
+    ("xin ku le", "辛苦了", Domain::Everyday, 11.4),
+    ("ma fan le", "麻烦了", Domain::Everyday, 11.2),
+    ("shao deng yi xia", "稍等一下", Domain::Everyday, 11.3),
+    ("ma shang jiu hao", "马上就好", Domain::Everyday, 11.3),
+    ("tai hao le", "太好了", Domain::Everyday, 11.4),
+    ("zhen bu cuo", "真不错", Domain::Everyday, 11.2),
+    ("shen me shi hou", "什么时候", Domain::Everyday, 11.6),
+    ("duo shao qian", "多少钱", Domain::Everyday, 11.4),
+    ("zai na li", "在哪里", Domain::Everyday, 11.4),
+    ("zen me ban", "怎么办", Domain::Everyday, 11.5),
+    ("zen me hui shi", "怎么回事", Domain::Everyday, 11.3),
+    ("you kong ma", "有空吗", Domain::Everyday, 11.2),
+    ("bi ji ben", "笔记本", Domain::Office, 11.4),
+    ("xian shi qi", "显示器", Domain::ComputerScience, 11.2),
+    ("lu you qi", "路由器", Domain::Networking, 11.2),
+    ("lan ya", "蓝牙", Domain::Everyday, 11.2),
+    ("er ji", "耳机", Domain::Everyday, 11.3),
+    ("jian pan", "键盘", Domain::ComputerScience, 11.3),
+    ("shu biao", "鼠标", Domain::ComputerScience, 11.3),
+    ("yun duan", "云端", Domain::LinuxServer, 11.2),
+    ("tong bu", "同步", Domain::SoftwareEng, 11.3),
+    ("bei fen", "备份", Domain::Database, 11.3),
+    ("xia zai", "下载", Domain::Everyday, 11.5),
+    ("shang chuan", "上传", Domain::Everyday, 11.4),
+    ("deng lu", "登录", Domain::SoftwareEng, 11.4),
+    ("zhu ce", "注册", Domain::SoftwareEng, 11.4),
+    ("mi ma", "密码", Domain::Security, 11.5),
+    ("zhang hao", "账号", Domain::Everyday, 11.5),
 ];
 
 /// Domain cue keywords found in short-term context to gently activate relevant domain boosts.
@@ -424,6 +498,134 @@ impl DomainLexicon {
     }
 }
 
+/// Dynamic cloud-learned hotword index rebuilt from an attached `MODEL_TYPE_PERSONAL_ADAPTER`.
+/// Indexes entries by normalized concatenated full pinyin (exact match) and by 3+ character
+/// initial-letter jianpin so trending phrases surface in word formation without extra runtime latency.
+#[derive(Clone, Debug, Default)]
+pub struct DynamicHotwordIndex {
+    entries: Vec<crate::model::HotwordLexiconEntry>,
+    by_full: HashMap<String, Vec<usize>>,
+    by_jianpin: HashMap<String, Vec<usize>>,
+}
+
+impl DynamicHotwordIndex {
+    pub fn from_entries(raw: &[crate::model::HotwordLexiconEntry]) -> Self {
+        let mut entries = Vec::with_capacity(raw.len());
+        let mut by_full: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut by_jianpin: HashMap<String, Vec<usize>> = HashMap::new();
+
+        for item in raw {
+            let trimmed_text = item.text.trim();
+            if trimmed_text.is_empty() || !item.weight.is_finite() || item.weight <= 0.0 {
+                continue;
+            }
+            let syllables: Vec<String> = item
+                .pinyin
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_ascii_lowercase())
+                .collect();
+            if syllables.is_empty() {
+                continue;
+            }
+            let full: String = syllables.concat();
+            if full.is_empty() {
+                continue;
+            }
+            let jianpin: String = syllables
+                .iter()
+                .filter_map(|s| s.chars().next())
+                .collect();
+            let idx = entries.len();
+            entries.push(crate::model::HotwordLexiconEntry {
+                pinyin: syllables.join(" "),
+                text: trimmed_text.to_owned(),
+                weight: item.weight.clamp(0.0, 12.0),
+            });
+            by_full.entry(full).or_default().push(idx);
+            if jianpin.len() >= 3 && syllables.len() >= 3 {
+                by_jianpin.entry(jianpin).or_default().push(idx);
+            }
+        }
+
+        Self {
+            entries,
+            by_full,
+            by_jianpin,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn lookup(&self, normalized_code: &str, allow_jianpin: bool, limit: usize) -> Vec<LexiconMatch> {
+        if self.entries.is_empty() || normalized_code.is_empty() || limit == 0 {
+            return Vec::new();
+        }
+        let code = normalized_code.trim().to_ascii_lowercase();
+        let mut results: Vec<LexiconMatch> = Vec::new();
+        let push_best = |results: &mut Vec<LexiconMatch>, cand: LexiconMatch| {
+            if let Some(existing) = results.iter_mut().find(|r| r.text == cand.text) {
+                existing.exact_pinyin |= cand.exact_pinyin;
+                existing.jianpin_match |= cand.jianpin_match;
+                existing.base_weight = existing.base_weight.max(cand.base_weight);
+            } else {
+                results.push(cand);
+            }
+        };
+
+        if let Some(idxs) = self.by_full.get(&code) {
+            for &idx in idxs {
+                let e = &self.entries[idx];
+                push_best(
+                    &mut results,
+                    LexiconMatch {
+                        text: e.text.clone(),
+                        domain: Domain::Everyday,
+                        base_weight: e.weight,
+                        exact_pinyin: true,
+                        jianpin_match: false,
+                        partial_match: false,
+                    },
+                );
+            }
+        }
+
+        if allow_jianpin && code.len() >= 3 {
+            if let Some(idxs) = self.by_jianpin.get(&code) {
+                for &idx in idxs {
+                    let e = &self.entries[idx];
+                    push_best(
+                        &mut results,
+                        LexiconMatch {
+                            text: e.text.clone(),
+                            domain: Domain::Everyday,
+                            base_weight: e.weight,
+                            exact_pinyin: false,
+                            jianpin_match: true,
+                            partial_match: false,
+                        },
+                    );
+                }
+            }
+        }
+
+        results.sort_by(|a, b| {
+            b.exact_pinyin
+                .cmp(&a.exact_pinyin)
+                .then_with(|| b.jianpin_match.cmp(&a.jianpin_match))
+                .then_with(|| b.base_weight.total_cmp(&a.base_weight))
+        });
+        results.truncate(limit);
+        results
+    }
+}
+
 /// Checks if `code` matches `syllables` where each syllable contributes a non-empty prefix
 /// (either its initial letter or a longer prefix/full syllable).
 fn matches_partial_syllables(code: &str, syllables: &[&str]) -> bool {
@@ -485,5 +687,32 @@ mod tests {
 
         let m = lex.lookup("duandaoduanjiami", true, 5);
         assert_eq!(m.first().map(|x| x.text.as_str()), Some("端到端加密"));
+    }
+
+    #[test]
+    fn dynamic_hotword_index_matches_full_and_jianpin() {
+        let index = DynamicHotwordIndex::from_entries(&[
+            crate::model::HotwordLexiconEntry {
+                pinyin: "ju shen zhi neng".to_owned(),
+                text: "具身智能".to_owned(),
+                weight: 4.5,
+            },
+            crate::model::HotwordLexiconEntry {
+                pinyin: "di kong jing ji".to_owned(),
+                text: "低空经济".to_owned(),
+                weight: 3.8,
+            },
+        ]);
+        assert_eq!(index.len(), 2);
+
+        let full = index.lookup("jushenzhineng", true, 5);
+        assert_eq!(full.first().map(|x| x.text.as_str()), Some("具身智能"));
+        assert!(full[0].exact_pinyin);
+
+        let jianpin = index.lookup("dkjj", true, 5);
+        assert_eq!(jianpin.first().map(|x| x.text.as_str()), Some("低空经济"));
+        assert!(jianpin[0].jianpin_match);
+
+        assert!(index.lookup("dkjj", false, 5).is_empty());
     }
 }

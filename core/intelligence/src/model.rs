@@ -25,6 +25,7 @@ const MAX_SEQ: usize = 512;
 const MAX_SECTIONS: usize = 1024;
 const MAX_UNIGRAMS: usize = 200_000;
 const MAX_BIGRAMS: usize = 200_000;
+const MAX_HOTWORDS: usize = 8_000;
 const MAX_TOKEN_BYTES: usize = 256;
 const MAX_ADAPTER_BOTTLENECK: usize = 256;
 
@@ -41,6 +42,7 @@ const SEC_TENSOR_I8_ROW: u32 = 3;
 const SEC_BIGRAM_TABLE: u32 = 4;
 const SEC_RERANKER_PARAMS: u32 = 5;
 const SEC_METADATA_JSON: u32 = 6;
+const SEC_HOTWORD_LEXICON: u32 = 7;
 
 #[derive(Debug, Error)]
 pub enum ModelError {
@@ -433,11 +435,20 @@ pub enum ContextLm {
     Transformer(ContextTransformerModel),
 }
 
+/// Dynamic cloud-learned hotword pinyin entry carried inside `MODEL_TYPE_PERSONAL_ADAPTER`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HotwordLexiconEntry {
+    pub pinyin: String,
+    pub text: String,
+    pub weight: f32,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct LoadedModelBundle {
     pub context_lm: Option<ContextLm>,
     pub bigram: BigramTable,
     pub personal_bigram: BigramTable,
+    pub hotwords: Vec<HotwordLexiconEntry>,
     pub reranker: Option<RerankerModel>,
     pub personal_adapter: Option<PersonalAdapter>,
     pub metadata_json: Option<String>,
@@ -1152,6 +1163,7 @@ impl LoadedModelBundle {
         let mut tensors_f32: HashMap<String, (Vec<usize>, Vec<f32>)> = HashMap::new();
         let mut tensors_i8: HashMap<String, MatrixI8> = HashMap::new();
         let mut bigram = BigramTable::default();
+        let mut hotwords: Vec<HotwordLexiconEntry> = Vec::new();
         let mut reranker: Option<RerankerModel> = None;
         let mut metadata_json: Option<String> = None;
 
@@ -1198,6 +1210,9 @@ impl LoadedModelBundle {
                 SEC_METADATA_JSON => {
                     let s = std::str::from_utf8(payload).map_err(|_| ModelError::InvalidSection)?;
                     metadata_json = Some(s.to_owned());
+                }
+                SEC_HOTWORD_LEXICON => {
+                    hotwords = parse_hotword_lexicon(payload)?;
                 }
                 _ => {} // Ignore unknown forward-compatible metadata sections safely
             }
@@ -1459,6 +1474,7 @@ impl LoadedModelBundle {
             context_lm,
             bigram,
             personal_bigram: BigramTable::default(),
+            hotwords,
             reranker,
             personal_adapter,
             metadata_json,
@@ -1484,6 +1500,7 @@ impl LoadedModelBundle {
         }
         self.personal_adapter = Some(adapter);
         self.personal_bigram = adapter_bundle.bigram;
+        self.hotwords = adapter_bundle.hotwords;
         Ok(())
     }
 
@@ -1494,6 +1511,7 @@ impl LoadedModelBundle {
         }
         self.personal_adapter = None;
         self.personal_bigram = BigramTable::default();
+        self.hotwords.clear();
     }
 
     /// Looks up the combined bigram score for `(prev, cand)`, giving personal archived bigrams
@@ -1534,6 +1552,38 @@ pub fn encode_personal_adapter_lxmd(
     personal_bigrams: &[(String, String, f32)],
     metadata: &PersonalAdapterMetadata,
 ) -> Result<Vec<u8>, ModelError> {
+    encode_personal_adapter_lxmd_with_hotwords(
+        hidden_dim,
+        bottleneck_dim,
+        vocab_size,
+        w_down_f32,
+        b_down,
+        w_up_f32,
+        b_up,
+        delta_bias,
+        personal_unigrams,
+        personal_bigrams,
+        &[],
+        metadata,
+    )
+}
+
+/// Encodes a `MODEL_TYPE_PERSONAL_ADAPTER` artifact including a dynamic cloud hotword lexicon.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_personal_adapter_lxmd_with_hotwords(
+    hidden_dim: usize,
+    bottleneck_dim: usize,
+    vocab_size: usize,
+    w_down_f32: &[f32],
+    b_down: &[f32],
+    w_up_f32: &[f32],
+    b_up: &[f32],
+    delta_bias: &[f32],
+    personal_unigrams: &[(String, f32)],
+    personal_bigrams: &[(String, String, f32)],
+    hotwords: &[HotwordLexiconEntry],
+    metadata: &PersonalAdapterMetadata,
+) -> Result<Vec<u8>, ModelError> {
     if hidden_dim == 0
         || hidden_dim > MAX_DIM
         || bottleneck_dim == 0
@@ -1568,6 +1618,10 @@ pub fn encode_personal_adapter_lxmd(
 
     if !personal_unigrams.is_empty() || !personal_bigrams.is_empty() {
         write_section_bigram(&mut out, personal_unigrams, personal_bigrams)?;
+    }
+
+    if !hotwords.is_empty() {
+        write_section_hotwords(&mut out, hotwords)?;
     }
 
     let meta_bytes = serde_json::to_vec(metadata).map_err(|_| ModelError::InvalidSection)?;
@@ -1657,6 +1711,37 @@ fn write_section_bigram(
         p.extend_from_slice(&sc.to_le_bytes());
     }
     write_section(buf, SEC_BIGRAM_TABLE, &p);
+    Ok(())
+}
+
+fn write_section_hotwords(
+    buf: &mut Vec<u8>,
+    hotwords: &[HotwordLexiconEntry],
+) -> Result<(), ModelError> {
+    if hotwords.len() > MAX_HOTWORDS {
+        return Err(ModelError::InvalidSection);
+    }
+    let mut p = Vec::with_capacity(4 + hotwords.len() * 24);
+    p.extend_from_slice(&(hotwords.len() as u32).to_le_bytes());
+    for entry in hotwords {
+        let pb = entry.pinyin.as_bytes();
+        let tb = entry.text.as_bytes();
+        if pb.is_empty()
+            || pb.len() > MAX_TOKEN_BYTES
+            || tb.is_empty()
+            || tb.len() > MAX_TOKEN_BYTES
+            || !entry.weight.is_finite()
+            || entry.weight < 0.0
+        {
+            return Err(ModelError::InvalidSection);
+        }
+        p.extend_from_slice(&(pb.len() as u16).to_le_bytes());
+        p.extend_from_slice(pb);
+        p.extend_from_slice(&(tb.len() as u16).to_le_bytes());
+        p.extend_from_slice(tb);
+        p.extend_from_slice(&entry.weight.to_le_bytes());
+    }
+    write_section(buf, SEC_HOTWORD_LEXICON, &p);
     Ok(())
 }
 
@@ -1912,6 +1997,57 @@ fn parse_bigram_table(p: &[u8]) -> Result<BigramTable, ModelError> {
         list.sort_by(|a, b| b.1.total_cmp(&a.1));
     }
     Ok(table)
+}
+
+fn parse_hotword_lexicon(p: &[u8]) -> Result<Vec<HotwordLexiconEntry>, ModelError> {
+    let count = read_u32(p, 0)? as usize;
+    if count > MAX_HOTWORDS {
+        return Err(ModelError::InvalidSection);
+    }
+    let min_bytes = count.checked_mul(10).ok_or(ModelError::InvalidSection)?;
+    if p.len() < 4usize.saturating_add(min_bytes) {
+        return Err(ModelError::InvalidSection);
+    }
+    let mut off = 4usize;
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let lp = read_u16(p, off)? as usize;
+        if lp == 0 || lp > MAX_TOKEN_BYTES {
+            return Err(ModelError::InvalidSection);
+        }
+        off = off.checked_add(2).ok_or(ModelError::InvalidSection)?;
+        let end_p = off.checked_add(lp).ok_or(ModelError::InvalidSection)?;
+        let pinyin = std::str::from_utf8(p.get(off..end_p).ok_or(ModelError::InvalidSection)?)
+            .map_err(|_| ModelError::InvalidSection)?
+            .to_owned();
+        off = end_p;
+
+        let lt = read_u16(p, off)? as usize;
+        if lt == 0 || lt > MAX_TOKEN_BYTES {
+            return Err(ModelError::InvalidSection);
+        }
+        off = off.checked_add(2).ok_or(ModelError::InvalidSection)?;
+        let end_t = off.checked_add(lt).ok_or(ModelError::InvalidSection)?;
+        let text = std::str::from_utf8(p.get(off..end_t).ok_or(ModelError::InvalidSection)?)
+            .map_err(|_| ModelError::InvalidSection)?
+            .to_owned();
+        off = end_t;
+
+        let weight = read_f32(p, off)?;
+        if !weight.is_finite() || weight < 0.0 {
+            return Err(ModelError::InvalidSection);
+        }
+        off = off.checked_add(4).ok_or(ModelError::InvalidSection)?;
+        out.push(HotwordLexiconEntry {
+            pinyin,
+            text,
+            weight,
+        });
+    }
+    if off != p.len() {
+        return Err(ModelError::InvalidSection);
+    }
+    Ok(out)
 }
 
 fn parse_reranker(p: &[u8]) -> Result<RerankerModel, ModelError> {
@@ -2214,6 +2350,7 @@ mod tests {
             context_lm: Some(ContextLm::Gru(base_gru)),
             bigram: BigramTable::default(),
             personal_bigram: BigramTable::default(),
+            hotwords: Vec::new(),
             reranker: None,
             personal_adapter: None,
             metadata_json: None,
@@ -2323,6 +2460,105 @@ mod tests {
         assert!(matches!(
             bundle.attach_personal_adapter(bad_bundle),
             Err(ModelError::IncompatibleAdapter)
+        ));
+    }
+
+    #[test]
+    fn hotword_lexicon_section_roundtrips_and_validates_bounds() {
+        let vocab: Vec<String> = [
+            "<pad>", "<unk>", "<bos>", "<eos>", "具", "身", "智", "能",
+        ]
+        .into_iter()
+        .map(ToOwned::to_owned)
+        .collect();
+        let d = 8usize;
+        let v = vocab.len();
+        let base_bytes = encode_personal_adapter_lxmd(
+            d,
+            4,
+            v,
+            &vec![0.0; 4 * d],
+            &[0.0; 4],
+            &vec![0.0; d * 4],
+            &vec![0.0; d],
+            &vec![0.0; v],
+            &[],
+            &[],
+            &PersonalAdapterMetadata {
+                schema: "lexora-personal-adapter-v1".to_owned(),
+                base_model_sha256: "a".repeat(64),
+                alpha: 1.0,
+                version: "empty-hw".to_owned(),
+                created_unix_sec: 1_700_000_000,
+                archived_samples: 0,
+                train_steps: 0,
+                ema_decay: 0.7,
+            },
+        )
+        .unwrap();
+        let empty_bundle = LoadedModelBundle::from_bytes(&base_bytes, None).unwrap();
+        assert!(empty_bundle.hotwords.is_empty());
+
+        let hotwords = vec![
+            HotwordLexiconEntry {
+                pinyin: "ju shen zhi neng".to_owned(),
+                text: "具身智能".to_owned(),
+                weight: 4.5,
+            },
+            HotwordLexiconEntry {
+                pinyin: "di kong jing ji".to_owned(),
+                text: "低空经济".to_owned(),
+                weight: 3.25,
+            },
+        ];
+        let meta = PersonalAdapterMetadata {
+            schema: "lexora-personal-adapter-v1".to_owned(),
+            base_model_sha256: "a".repeat(64),
+            alpha: 1.0,
+            version: "hw-1".to_owned(),
+            created_unix_sec: 1_700_000_123,
+            archived_samples: 10,
+            train_steps: 5,
+            ema_decay: 0.7,
+        };
+        let bytes = encode_personal_adapter_lxmd_with_hotwords(
+            d,
+            4,
+            v,
+            &vec![0.01; 4 * d],
+            &[0.0; 4],
+            &vec![0.01; d * 4],
+            &vec![0.0; d],
+            &vec![0.0; v],
+            &[("具身智能".to_owned(), 2.5)],
+            &[("具身".to_owned(), "智能".to_owned(), 2.2)],
+            &hotwords,
+            &meta,
+        )
+        .unwrap();
+        let parsed = LoadedModelBundle::from_bytes(&bytes, None).unwrap();
+        assert_eq!(parsed.hotwords, hotwords);
+        assert_eq!(
+            parsed.bigram.unigram_logp.get("具身智能").copied(),
+            Some(2.5)
+        );
+
+        // Bounds rejection: invalid count and negative weight.
+        let bad_count = (MAX_HOTWORDS as u32 + 1).to_le_bytes();
+        assert!(matches!(
+            parse_hotword_lexicon(&bad_count),
+            Err(ModelError::InvalidSection)
+        ));
+
+        let bad_entry = HotwordLexiconEntry {
+            pinyin: "a".to_owned(),
+            text: "啊".to_owned(),
+            weight: -1.0,
+        };
+        let mut scratch = Vec::new();
+        assert!(matches!(
+            write_section_hotwords(&mut scratch, &[bad_entry]),
+            Err(ModelError::InvalidSection)
         ));
     }
 }

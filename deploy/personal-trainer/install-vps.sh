@@ -149,7 +149,7 @@ ProtectSystem=strict
 ProtectHome=yes
 ReadWritePaths=$DATA_DIR
 
-ExecStartPre=/bin/sh -c 'for f in $DATA_DIR/inbox/*.jsonl; do [ -e "\$f" ] || continue; $BIN_DEST ingest --db $DATA_DIR/habits.sqlite3 --input "\$f" && mv "\$f" "$DATA_DIR/inbox/processed/\$(date +%%s)-\$(basename "\$f")"; done'
+ExecStartPre=/bin/sh -c 'for f in $DATA_DIR/inbox/*.jsonl; do [ -e "\$f" ] || continue; $BIN_DEST ingest --db $DATA_DIR/habits.sqlite3 --input "\$f" && mv "\$f" "$DATA_DIR/inbox/processed/\$(date +%%s)-\$(basename "\$f")"; done; $BIN_DEST fetch-hotwords --db $DATA_DIR/habits.sqlite3 || true'
 ExecStart=$BIN_DEST train --db $DATA_DIR/habits.sqlite3 --base-model $DATA_DIR/base/base.lxmd --base-sha256 $ACTUAL_SHA --out-dir $DATA_DIR/artifacts $GATE_ARG $REPLAY_ARG --signing-key $DATA_DIR/keys/adapter_signing.key --steps 200 --batch-size 16 --bottleneck 64 --lr 0.0008 --lambda-kl 1.5 --ema-decay 0.70 --max-seconds 600
 EOF
 

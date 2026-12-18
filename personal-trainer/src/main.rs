@@ -13,6 +13,7 @@ use lexora_intelligence::LoadedModelBundle;
 use lexora_personal_trainer::adapter_train::AdapterTrainConfig;
 use lexora_personal_trainer::archive::{ArchivePolicy, HabitArchive};
 use lexora_personal_trainer::gate::GateConfig;
+use lexora_personal_trainer::hotwords::{fetch_hotwords, HotwordPolicy};
 use lexora_personal_trainer::signing::{
     generate_keypair_files, verify_adapter_bytes, AdapterSignatureManifest,
 };
@@ -28,6 +29,7 @@ fn main() -> ExitCode {
     let res = match args[0].as_str() {
         "keygen" => cmd_keygen(&args[1..]),
         "ingest" => cmd_ingest(&args[1..]),
+        "fetch-hotwords" => cmd_fetch_hotwords(&args[1..]),
         "train" => cmd_train(&args[1..]),
         "verify" => cmd_verify(&args[1..]),
         "status" => cmd_status(&args[1..]),
@@ -71,6 +73,39 @@ fn cmd_ingest(args: &[String]) -> Result<(), String> {
     println!(
         "{}",
         serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+    );
+    Ok(())
+}
+
+fn cmd_fetch_hotwords(args: &[String]) -> Result<(), String> {
+    let db = PathBuf::from(req_flag(args, "--db")?);
+    let mut policy = HotwordPolicy::default();
+    if let Some(sources) = opt_flag(args, "--sources") {
+        policy.sources = parse_csv_list(sources);
+    }
+    if let Some(v) = opt_flag(args, "--max-hotwords") {
+        policy.max_hotwords = v.parse().map_err(|_| "invalid --max-hotwords")?;
+    }
+    let now = unix_now_sec();
+    let fetch_rep = fetch_hotwords(&policy);
+    let mut archive = HabitArchive::open(&db).map_err(|e| e.to_string())?;
+    let ingest_rep = archive
+        .upsert_hotwords(&fetch_rep.accepted, now, &policy, &ArchivePolicy::default())
+        .map_err(|e| e.to_string())?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "fetched_sources": fetch_rep.fetched_sources,
+            "failed_sources": fetch_rep.failed_sources,
+            "raw_items": fetch_rep.raw_items,
+            "accepted": fetch_rep.accepted.len(),
+            "rejected": fetch_rep.rejected,
+            "db_inserted": ingest_rep.inserted,
+            "db_updated": ingest_rep.updated,
+            "collocations_ingested": ingest_rep.collocations_ingested,
+            "db_pruned": ingest_rep.pruned,
+        }))
+        .map_err(|e| e.to_string())?
     );
     Ok(())
 }
@@ -147,13 +182,27 @@ fn cmd_daemon(args: &[String]) -> Result<(), String> {
         .map(|s| s.parse().map_err(|_| "invalid --min-new-events"))
         .transpose()?
         .unwrap_or(20);
-    let opts = parse_cycle_options(args)?;
+    let hotwords_enabled = has_flag(args, "--hotwords");
+    let hotwords_interval_secs: u64 = opt_flag(args, "--hotwords-interval-secs")
+        .map(|s| s.parse().map_err(|_| "invalid --hotwords-interval-secs"))
+        .transpose()?
+        .unwrap_or(14_400);
+    let min_new_hotwords: usize = opt_flag(args, "--min-new-hotwords")
+        .map(|s| s.parse().map_err(|_| "invalid --min-new-hotwords"))
+        .transpose()?
+        .unwrap_or(1);
+    let mut opts = parse_cycle_options(args)?;
+    if let Some(sources) = opt_flag(args, "--hotwords-sources") {
+        opts.hotword_policy.sources = parse_csv_list(sources);
+    }
 
     fs::create_dir_all(&inbox).map_err(|e| e.to_string())?;
     let processed_dir = inbox.join("processed");
     fs::create_dir_all(&processed_dir).map_err(|e| e.to_string())?;
 
     let mut pending_new_events = 0usize;
+    let mut pending_new_hotwords = 0usize;
+    let mut last_hotword_fetch = 0u64;
     loop {
         let now = unix_now_sec();
         let ingested = drain_inbox(
@@ -165,13 +214,46 @@ fn cmd_daemon(args: &[String]) -> Result<(), String> {
         )?;
         pending_new_events += ingested;
 
-        if pending_new_events >= min_new_events {
+        if hotwords_enabled && now.saturating_sub(last_hotword_fetch) >= hotwords_interval_secs {
+            last_hotword_fetch = now;
+            let fetch_rep = fetch_hotwords(&opts.hotword_policy);
+            for (src, err) in &fetch_rep.failed_sources {
+                eprintln!("[lexora-personal-trainer] hotword source `{src}` skipped: {err}");
+            }
+            if !fetch_rep.accepted.is_empty() {
+                match HabitArchive::open(&opts.db_path).and_then(|mut arch| {
+                    arch.upsert_hotwords(&fetch_rep.accepted, now, &opts.hotword_policy, &opts.archive_policy)
+                }) {
+                    Ok(hw_rep) => {
+                        let touched = hw_rep.inserted + hw_rep.updated;
+                        pending_new_hotwords += touched;
+                        eprintln!(
+                            "[lexora-personal-trainer] hotwords fetched={} accepted={} inserted={} updated={} collocations={} pruned={}",
+                            fetch_rep.fetched_sources.join(","),
+                            fetch_rep.accepted.len(),
+                            hw_rep.inserted,
+                            hw_rep.updated,
+                            hw_rep.collocations_ingested,
+                            hw_rep.pruned
+                        );
+                    }
+                    Err(e) => {
+                        eprintln!("[lexora-personal-trainer] hotword upsert failed (non-fatal): {e}");
+                    }
+                }
+            }
+        }
+
+        if pending_new_events >= min_new_events
+            || (hotwords_enabled && pending_new_hotwords >= min_new_hotwords)
+        {
             match run_incremental_cycle(&opts) {
                 Ok(report) => {
                     eprintln!(
-                        "[lexora-personal-trainer] cycle={} promoted={} ppl={:.3}->{:.3} general={:.1}%->{:.1}% ({:.1}s)",
+                        "[lexora-personal-trainer] cycle={} promoted={} hotwords={} ppl={:.3}->{:.3} general={:.1}%->{:.1}% ({:.1}s)",
                         report.version,
                         report.promoted,
+                        report.hotwords_exported,
                         report.gate_report.personal_ppl_base,
                         report.gate_report.personal_ppl_adapted,
                         report.gate_report.general_top1_base_pct,
@@ -179,6 +261,7 @@ fn cmd_daemon(args: &[String]) -> Result<(), String> {
                         report.train_summary.elapsed_secs
                     );
                     pending_new_events = 0;
+                    pending_new_hotwords = 0;
                 }
                 Err(e) => {
                     eprintln!("[lexora-personal-trainer] cycle skipped/failed: {e}");
@@ -263,6 +346,13 @@ fn parse_cycle_options(args: &[String]) -> Result<RunCycleOptions, String> {
         gate_config.min_personal_ppl_gain = v.parse().map_err(|_| "invalid --min-personal-gain")?;
     }
 
+    let max_hotwords: usize = opt_flag(args, "--max-hotwords")
+        .map(|s| s.parse().map_err(|_| "invalid --max-hotwords"))
+        .transpose()?
+        .unwrap_or(3_000);
+    let mut hotword_policy = HotwordPolicy::default();
+    hotword_policy.max_hotwords = max_hotwords;
+
     Ok(RunCycleOptions {
         db_path,
         base_model_path,
@@ -283,8 +373,22 @@ fn parse_cycle_options(args: &[String]) -> Result<RunCycleOptions, String> {
             .transpose()?
             .unwrap_or(4_000),
         max_personal_bigrams: 4_000,
+        hotword_policy,
+        max_hotwords,
         now_unix_sec: None,
     })
+}
+
+fn has_flag(args: &[String], flag: &str) -> bool {
+    args.iter().any(|a| a == flag)
+}
+
+fn parse_csv_list(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .collect()
 }
 
 fn opt_flag<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
@@ -307,18 +411,21 @@ fn print_usage() {
         "lexora-personal-trainer — 1C2G VPS Personal Habit Archiver & Frozen-Base Adapter Trainer
 
 USAGE:
-  lexora-personal-trainer keygen --out-dir <dir>
-  lexora-personal-trainer ingest --db <sqlite> --input <events.jsonl> [--max-events 100000]
-  lexora-personal-trainer train  --db <sqlite> --base-model <v3.lxmd> --out-dir <dir>
-                                 [--base-sha256 <64-hex>] [--replay <corpus.txt>]
-                                 [--gate-tsv <homophone_context.tsv>] [--signing-key <key>]
-                                 [--steps 200] [--batch-size 16] [--bottleneck 64]
-                                 [--lr 0.0015] [--lambda-kl 0.35] [--ema-decay 0.7]
-                                 [--max-seconds 600]
-  lexora-personal-trainer verify --adapter <file.lxmd> --sig <file.sig.json>
-                                 --pubkey <hex> --base-model <v3.lxmd>
-  lexora-personal-trainer status --db <sqlite>
-  lexora-personal-trainer daemon --inbox <dir> --db <sqlite> --base-model <v3.lxmd>
-                                 --out-dir <dir> [--interval-secs 3600] [--min-new-events 20]"
+  lexora-personal-trainer keygen         --out-dir <dir>
+  lexora-personal-trainer ingest         --db <sqlite> --input <events.jsonl> [--max-events 100000]
+  lexora-personal-trainer fetch-hotwords --db <sqlite> [--sources baidu,bilibili,zhihu,toutiao] [--max-hotwords 3000]
+  lexora-personal-trainer train          --db <sqlite> --base-model <v3.lxmd> --out-dir <dir>
+                                         [--base-sha256 <64-hex>] [--replay <corpus.txt>]
+                                         [--gate-tsv <homophone_context.tsv>] [--signing-key <key>]
+                                         [--max-hotwords 3000] [--steps 200] [--batch-size 16]
+                                         [--bottleneck 64] [--lr 0.0015] [--lambda-kl 0.35]
+                                         [--ema-decay 0.7] [--max-seconds 600]
+  lexora-personal-trainer verify         --adapter <file.lxmd> --sig <file.sig.json>
+                                         --pubkey <hex> --base-model <v3.lxmd>
+  lexora-personal-trainer status         --db <sqlite>
+  lexora-personal-trainer daemon         --inbox <dir> --db <sqlite> --base-model <v3.lxmd>
+                                         --out-dir <dir> [--interval-secs 3600] [--min-new-events 20]
+                                         [--hotwords] [--hotwords-sources baidu,bilibili,zhihu,toutiao]
+                                         [--hotwords-interval-secs 14400] [--min-new-hotwords 1]"
     );
 }

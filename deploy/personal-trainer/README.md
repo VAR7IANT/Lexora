@@ -80,3 +80,18 @@ sudo -u lexora-trainer lexora-personal-trainer status --db /var/lib/lexora-train
 
 ### 5. 客户端拉取与验签
 客户端只需拉取 `artifacts/current.lxmd` 和 `artifacts/current.sig.json`，先用固定的 `public_key_hex` 验签，再调用 `IntelligencePipeline::load_personal_adapter_file()` 热加载；若基座版本更新或验签失败，自动回退至纯基座模型。
+
+---
+
+## 互联网热词持续学习（词形成 + 推荐词语联动优化）
+
+云端节点支持从公开热门榜（`baidu`、`bilibili`、`zhihu`、`toutiao` 或自定义 `file:`/`url:https://...`）定期抓取热词、通过隐私/简体汉字过滤器清洗生成拼音索引与搭配 bigram，并与个人习惯一起打包签发到 `current.lxmd`（客户端依然 100% 离线）：
+
+```bash
+# 手动抓取一轮热词写入 SQLite 热词库（默认 14 天半衰期，最多保留 3000 条）
+sudo -u lexora-trainer lexora-personal-trainer fetch-hotwords \
+  --db /var/lib/lexora-trainer/habits.sqlite3 \
+  --sources baidu,bilibili,zhihu,toutiao
+
+# daemon 模式下追加 --hotwords 即可自动每 4 小时拉取并增量打包更新（详见 lexora-personal-trainer-daemon.service）
+```

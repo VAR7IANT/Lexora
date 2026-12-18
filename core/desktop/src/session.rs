@@ -7,8 +7,8 @@ use lexora_dictionary::{Entry, EntryKind, EntrySource, Hlc};
 use lexora_engine::{Engine, EngineError, FieldKind, InputContext, Query};
 use lexora_intelligence::{
     canonical_frequency_key, detect_protected_entity, expand_shuangpin,
-    is_pinyin_with_partial_tail, segment_pinyin, simplified_to_traditional, CandidateOrigin,
-    FuzzyPinyinConfig, IntelligenceConfig, IntelligencePipeline, ShuangpinScheme,
+    is_pinyin_with_partial_tail, mixed_jianpin_segments, segment_pinyin, simplified_to_traditional,
+    CandidateOrigin, FuzzyPinyinConfig, IntelligenceConfig, IntelligencePipeline, ShuangpinScheme,
 };
 use lexora_rime::{RimeEngine, MAX_CANDIDATES, MAX_INPUT_BYTES};
 
@@ -612,7 +612,16 @@ impl Session {
         let (english_front, english_after_first) = self.english_suggestions();
 
         let native = if self.rime_compatible() {
-            self.engine.candidate_page(0, 32)?
+            let fetch_limit = if eff.len() == 1
+                || (eff.len() <= 6
+                    && !eff.contains('\'')
+                    && segment_pinyin(&eff).is_some_and(|s| s.len() == 1))
+            {
+                64
+            } else {
+                32
+            };
+            self.engine.candidate_page(0, fetch_limit)?
         } else {
             Vec::new()
         };
@@ -696,8 +705,8 @@ impl Session {
             candidate
         });
         if !english_after_first.is_empty() {
-            if let Some(first) = ranked_iter.next() {
-                push_unique(&mut final_list, first);
+            for c in ranked_iter.by_ref().take(3) {
+                push_unique(&mut final_list, c);
             }
             for w in &english_after_first {
                 push_unique(&mut final_list, Candidate::new(w.clone(), None, "english"));
@@ -784,8 +793,8 @@ impl Session {
             .into_iter()
             .map(|(index, candidate)| Candidate::new(candidate.text, Some(index), "rime"));
         if !english_after_first.is_empty() {
-            if let Some(first_native) = native_iter.next() {
-                candidates.push(first_native);
+            for c in native_iter.by_ref().take(3) {
+                candidates.push(c);
             }
             for word in &english_after_first {
                 if !candidates.iter().any(|c| c.text == *word) {
@@ -829,15 +838,16 @@ impl Session {
         if english::is_valid_full_pinyin(&self.raw) {
             let hints = matches
                 .into_iter()
-                .filter(|(_, tier)| *tier <= 1)
-                .take(2)
+                .filter(|(w, tier)| *tier == 0 || learned.contains_key(w))
+                .take(1)
                 .map(|(w, _)| w)
                 .collect();
             return (Vec::new(), hints);
         }
-        // Whole syllables plus an unfinished one (`woyes`) are Chinese being typed: a two-edit
-        // English guess (`words`) must not jump ahead of the Chinese reading.
-        let partial_pinyin = is_pinyin_with_partial_tail(&self.raw);
+        // Whole syllables plus an unfinished one (`woyes`) or mixed jianpin (`weism`) are
+        // Chinese being typed: a two-edit English guess must not jump ahead of the Chinese reading.
+        let partial_pinyin =
+            is_pinyin_with_partial_tail(&self.raw) || mixed_jianpin_segments(&self.raw).is_some();
         if self.raw.len() == 3 {
             let exact: Vec<_> = matches
                 .into_iter()

@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod char_prior;
 pub mod config;
 pub mod detector;
 pub mod lexicon;
@@ -21,16 +22,17 @@ use std::collections::VecDeque;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use lexora_engine::InputContext;
+pub use lexora_engine::{FieldKind, InputContext};
 
 pub use config::{FuzzyPinyinConfig, IntelligenceConfig};
 pub use detector::{detect_protected_entity, EntityKind};
-pub use lexicon::{Domain, DomainLexicon};
+pub use lexicon::{Domain, DomainLexicon, DynamicHotwordIndex};
 pub use mixed::{canonical_english, join_mixed_tokens, segment_mixed, MixedPlan, MixedSegment};
 pub use model::{
-    encode_personal_adapter_lxmd, ContextGruModel, ContextLm, LmPrefixCache, LoadedModelBundle,
-    ModelError, ModelManifest, PersonalAdapter, PersonalAdapterMetadata, PrefixCache,
-    TransformerPrefixCache, MODEL_TYPE_PERSONAL_ADAPTER,
+    encode_personal_adapter_lxmd, encode_personal_adapter_lxmd_with_hotwords, ContextGruModel,
+    ContextLm, HotwordLexiconEntry, LmPrefixCache, LoadedModelBundle, ModelError, ModelManifest,
+    PersonalAdapter, PersonalAdapterMetadata, PrefixCache, TransformerPrefixCache,
+    MODEL_TYPE_PERSONAL_ADAPTER,
 };
 pub use personal::PersonalLearner;
 pub use pinyin::{
@@ -66,6 +68,7 @@ struct RankCacheKey {
     native_top: String,
     native_len: usize,
     personal_entries: usize,
+    hotwords_count: usize,
 }
 
 /// Complete offline intelligence coordinator owned by a desktop/mobile input session.
@@ -73,6 +76,7 @@ struct RankCacheKey {
 pub struct IntelligencePipeline {
     pub config: IntelligenceConfig,
     pub lexicon: DomainLexicon,
+    pub dynamic_hotwords: DynamicHotwordIndex,
     pub personal: PersonalLearner,
     pub model: Option<LoadedModelBundle>,
     prefix_cache: Option<LmPrefixCache>,
@@ -93,6 +97,7 @@ impl IntelligencePipeline {
         Self {
             config,
             lexicon: DomainLexicon::new(),
+            dynamic_hotwords: DynamicHotwordIndex::default(),
             personal: PersonalLearner::new(),
             model: None,
             prefix_cache: None,
@@ -117,6 +122,7 @@ impl IntelligencePipeline {
     ) -> Result<(), ModelError> {
         let bundle = LoadedModelBundle::load_file_verified(path, expected_sha256)?;
         self.model = Some(bundle);
+        self.dynamic_hotwords = DynamicHotwordIndex::default();
         self.clear_caches();
         self.ema_neural_us = 0.0;
         Ok(())
@@ -131,6 +137,7 @@ impl IntelligencePipeline {
     ) -> Result<(), ModelError> {
         let bundle = LoadedModelBundle::load_file(path, expected_sha256)?;
         self.model = Some(bundle);
+        self.dynamic_hotwords = DynamicHotwordIndex::default();
         self.clear_caches();
         self.ema_neural_us = 0.0;
         Ok(())
@@ -143,12 +150,15 @@ impl IntelligencePipeline {
     ) -> Result<(), ModelError> {
         let bundle = LoadedModelBundle::from_bytes(bytes, expected_sha256)?;
         self.model = Some(bundle);
+        self.dynamic_hotwords = DynamicHotwordIndex::default();
         self.prefix_cache = None;
+        self.rank_cache.clear();
         Ok(())
     }
 
     pub fn unload_model(&mut self) {
         self.model = None;
+        self.dynamic_hotwords = DynamicHotwordIndex::default();
         self.clear_caches();
     }
 
@@ -164,6 +174,7 @@ impl IntelligencePipeline {
         };
         let adapter_bundle = LoadedModelBundle::load_file(path, expected_sha256)?;
         base.attach_personal_adapter(adapter_bundle)?;
+        self.dynamic_hotwords = DynamicHotwordIndex::from_entries(&base.hotwords);
         self.clear_caches();
         Ok(())
     }
@@ -179,6 +190,7 @@ impl IntelligencePipeline {
         };
         let adapter_bundle = LoadedModelBundle::from_bytes(bytes, expected_sha256)?;
         base.attach_personal_adapter(adapter_bundle)?;
+        self.dynamic_hotwords = DynamicHotwordIndex::from_entries(&base.hotwords);
         self.clear_caches();
         Ok(())
     }
@@ -188,6 +200,7 @@ impl IntelligencePipeline {
         if let Some(base) = self.model.as_mut() {
             base.detach_personal_adapter();
         }
+        self.dynamic_hotwords = DynamicHotwordIndex::default();
         self.clear_caches();
     }
 
@@ -287,6 +300,7 @@ impl IntelligencePipeline {
                 native_top: native_candidates.first().cloned().unwrap_or_default(),
                 native_len: native_candidates.len(),
                 personal_entries: self.personal.entry_count(),
+                hotwords_count: self.dynamic_hotwords.len(),
             })
         } else {
             if !ctx.may_keep_context() {
@@ -379,6 +393,7 @@ impl IntelligencePipeline {
         }
 
         // 4. Native Rime candidates (preserve exact native_index!)
+        let is_single_syllable_query = compact.len() == 1 || pinyin::is_syllable(&compact);
         let is_exact_py = is_natural_full_pinyin(&compact);
         // Whole syllables plus an unfinished last one (`woyes` = wo+ye+s): Rime already reads the
         // tail as every syllable it can start, so its candidates are full readings, not garble.
@@ -400,9 +415,14 @@ impl IntelligencePipeline {
                     .is_some_and(|c| c.chars().count() == segs)
             });
         let native_exact = is_exact_py || is_pure_jp || is_mixed_jp || is_prefix_py;
+        let trad_mode = self.config.traditional_chinese;
         for (rank, text) in native_candidates.iter().enumerate() {
-            let base_prior = 9.0 - (rank as f32 * 0.15).min(4.0);
-            let lexicon_prior = if let Some(bundle) = self
+            let base_prior = if is_single_syllable_query {
+                9.0 - (rank as f32 * 0.28).min(14.0)
+            } else {
+                9.0 - (rank as f32 * 0.15).min(4.0)
+            };
+            let corpus_blended = if let Some(bundle) = self
                 .model
                 .as_ref()
                 .filter(|b| !b.bigram.unigram_logp.is_empty())
@@ -426,11 +446,21 @@ impl IntelligencePipeline {
             } else {
                 base_prior
             };
+            let personal_uni_boost = self
+                .model
+                .as_ref()
+                .and_then(|b| b.personal_bigram.unigram_logp.get(text))
+                .map_or(0.0, |uni| uni.clamp(0.0, 5.0) * 0.75);
+            let lexicon_prior = corpus_blended
+                + personal_uni_boost
+                + char_prior::candidate_prior_delta(text, is_single_syllable_query, trad_mode);
             // If raw input is NOT natural full pinyin and NOT jianpin/mixed-jianpin, Rime's #0 is
             // often garbled partial-syllable output, so downweight its anchor.
             let effective_rank = if !is_exact_py && !is_jp && !is_mixed_jp {
                 rank + 3
-            } else if self.config.fuzzy_pinyin.enabled {
+            } else if self.config.fuzzy_pinyin.enabled
+                || (is_single_syllable_query && !has_context)
+            {
                 rank + 1
             } else {
                 rank
@@ -455,7 +485,9 @@ impl IntelligencePipeline {
 
         // 5. Offline domain lexicon & jianpin / partial-pinyin expansion
         if (self.config.domain_lexicon || self.config.jianpin_expansion) && !produced_mixed {
-            let allow_jp = self.config.jianpin_expansion && !pinyin::is_syllable(&compact);
+            let allow_jp = self.config.jianpin_expansion
+                && !is_exact_py
+                && !pinyin::is_syllable(&compact);
             let matches = self.lexicon.lookup(&compact, allow_jp, 8);
             for m in matches {
                 let dom_hit = active_domains.contains(&m.domain);
@@ -463,10 +495,12 @@ impl IntelligencePipeline {
                 if !self.config.domain_lexicon && !is_core_jianpin {
                     continue;
                 }
+                let is_short_non_core_jp =
+                    m.jianpin_match && compact.len() <= 2 && m.domain != Domain::JianpinCore && !dom_hit;
                 // Whole-phrase exact matches from domain/jianpin lexicon compete cleanly against
                 // Rime's spliced multi-char compounds without artificial rank=None starvation.
                 let synth_rank = if (m.exact_pinyin && (m.text.chars().count() >= 3 || dom_hit))
-                    || m.jianpin_match
+                    || (m.jianpin_match && !is_short_non_core_jp)
                     || m.partial_match
                 {
                     Some(0)
@@ -492,6 +526,8 @@ impl IntelligencePipeline {
                         1.1
                     } else if m.exact_pinyin {
                         0.65
+                    } else if is_short_non_core_jp {
+                        0.0
                     } else {
                         0.45
                     },
@@ -501,6 +537,33 @@ impl IntelligencePipeline {
                     mixed_confidence: 0.0,
                     length_feature: 0.75,
                 });
+            }
+
+            if !self.dynamic_hotwords.is_empty() {
+                for m in self.dynamic_hotwords.lookup(&compact, allow_jp, 6) {
+                    let is_valid_jp = m.jianpin_match && compact.len() >= 3;
+                    let synth_rank = if m.exact_pinyin || is_valid_jp {
+                        Some(0)
+                    } else {
+                        Some(1)
+                    };
+                    pool.push(RankableCandidate {
+                        text: m.text,
+                        origin: CandidateOrigin::DomainOrJianpin,
+                        rime_rank: synth_rank,
+                        lexicon_prior: 8.5 + m.base_weight.clamp(0.0, 6.0) * 0.65,
+                        pinyin_match: if m.exact_pinyin { 1.18 } else { 1.10 },
+                        completeness: 1.0,
+                        context_lm_score: 0.0,
+                        bigram_score: 0.0,
+                        domain_boost: 0.85,
+                        personal_score: 0.0,
+                        recency_score: 0.0,
+                        correction_confidence: 1.0,
+                        mixed_confidence: 0.0,
+                        length_feature: 0.8,
+                    });
+                }
             }
         }
 
@@ -532,21 +595,32 @@ impl IntelligencePipeline {
             };
             let corrections = correct_pinyin(&compact, &self.config.fuzzy_pinyin, max_corr);
             for corr in corrections {
-                // With an unfinished last syllable, completing (`woyes -> woyesi`) or cutting
-                // (`woyes -> woye`) the tail only guesses one reading Rime already offers, so it
-                // gets the same strict treatment as valid full pinyin. A same-length fix to clean
-                // full pinyin (`jintain -> jintian`) is still a real typo correction.
+                let lex_hits = self.lexicon.lookup(&corr.corrected, false, 3);
+                // When input is already valid natural full pinyin without fuzzy mode, only allow
+                // missing-'h' repairs (`surufa -> shurufa`, `zongguo -> zhongguo`) backed by the
+                // lexicon, never random single-letter insertions (`suoyi -> suoyin`).
+                if is_exact_py
+                    && !corr.is_fuzzy
+                    && (!is_missing_h_correction(&compact, &corr.corrected) || lex_hits.is_empty())
+                {
+                    continue;
+                }
+                // With an unfinished last syllable, only relax strictness for a clean adjacent-key
+                // transposition (`jintain -> jintian`, `cesih -> ceshi`) backed by the lexicon or
+                // when Rime cannot already cover the syllable count.
                 let strict = is_exact_py
                     || (is_prefix_py
-                        && !(corr.corrected.len() == compact.len()
-                            && is_natural_full_pinyin(&corr.corrected)));
-                let lex_hits = self.lexicon.lookup(&corr.corrected, false, 3);
+                        && !(is_single_adjacent_swap(&compact, &corr.corrected)
+                            && is_natural_full_pinyin(&corr.corrected)
+                            && (!lex_hits.is_empty()
+                                || native_candidates.first().is_none_or(|c| {
+                                    c.chars().count()
+                                        < segment_pinyin(&corr.corrected).map_or(0, |s| s.len())
+                                }))));
                 if strict && !corr.is_fuzzy && lex_hits.is_empty() {
                     continue;
                 }
-                // For valid natural full pinyin without fuzzy mode, only accept missing-'h'
-                // / transposition edits of length >= 5 that map to a higher-syllable lexicon word
-                // (e.g. `surufa -> shurufa`, `zongguo -> zhongguo`), never shortening (`nihao -> niao`)!
+                // For valid natural full pinyin without fuzzy mode, never shorten (`nihao -> niao`)!
                 if strict && !corr.is_fuzzy && corr.corrected.len() < compact.len() {
                     continue;
                 }
@@ -784,6 +858,13 @@ impl IntelligencePipeline {
             .as_ref()
             .map(|m| &m.bigram)
             .unwrap_or(&empty_bigram);
+        let personal_bigram = self
+            .model
+            .as_ref()
+            .filter(|m| {
+                !m.personal_bigram.next_map.is_empty() || !m.personal_bigram.unigram_logp.is_empty()
+            })
+            .map(|m| &m.personal_bigram);
         let lm = if self.config.neural_model {
             self.model.as_ref().and_then(|m| m.context_lm.as_ref())
         } else {
@@ -802,6 +883,7 @@ impl IntelligencePipeline {
             ctx,
             &context,
             bigram,
+            personal_bigram,
             lm,
             self.prefix_cache.as_ref(),
             &self.personal,
@@ -837,6 +919,39 @@ where
         }
     }
     Some(join_mixed_tokens(&parts))
+}
+
+fn is_missing_h_correction(raw: &str, corrected: &str) -> bool {
+    let rb = raw.as_bytes();
+    let cb = corrected.as_bytes();
+    if cb.len() != rb.len() + 1 {
+        return false;
+    }
+    let mut i = 0;
+    while i < rb.len() && rb[i] == cb[i] {
+        i += 1;
+    }
+    i > 0
+        && cb[i] == b'h'
+        && matches!(cb[i - 1], b'z' | b'c' | b's')
+        && rb[i..] == cb[i + 1..]
+}
+
+fn is_single_adjacent_swap(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() || ab.len() < 2 {
+        return false;
+    }
+    for i in 0..ab.len() - 1 {
+        if ab[i] != bb[i] {
+            return ab[i] == bb[i + 1]
+                && ab[i + 1] == bb[i]
+                && ab[..i] == bb[..i]
+                && ab[i + 2..] == bb[i + 2..];
+        }
+    }
+    false
 }
 
 fn trailing_word(context: &str) -> Option<&str> {
@@ -945,5 +1060,233 @@ mod tests {
             Vec::new()
         });
         assert_eq!(out[0].text, "你好");
+    }
+
+    #[test]
+    fn valid_full_pinyin_is_not_hijacked_by_partial_jianpin_or_insertions() {
+        let mut pipe = IntelligencePipeline::default();
+        let ctx = InputContext::default();
+
+        // `suoyi` must stay `所以`, not get hijacked by `suoyin -> 索引`
+        let suoyi = pipe.rank(
+            "suoyi",
+            &ctx,
+            &["所以".to_owned(), "蓑衣".to_owned()],
+            &[],
+            1000,
+            |py, _| {
+                if py == "suoyin" {
+                    vec!["索引".to_owned()]
+                } else {
+                    Vec::new()
+                }
+            },
+        );
+        assert_eq!(suoyi[0].text, "所以");
+
+        // `shiji` must keep `实际`, not get hijacked by `shi+ji -> 世界/时间` partial jianpin
+        let shiji = pipe.rank(
+            "shiji",
+            &ctx,
+            &["实际".to_owned(), "世纪".to_owned()],
+            &[],
+            1000,
+            |_, _| Vec::new(),
+        );
+        assert_eq!(shiji[0].text, "实际");
+
+        // `xixi` must keep `嘻嘻`, not get hijacked by `xie+xie -> 谢谢`
+        let xixi = pipe.rank(
+            "xixi",
+            &ctx,
+            &["嘻嘻".to_owned(), "细细".to_owned()],
+            &[],
+            1000,
+            |_, _| Vec::new(),
+        );
+        assert_eq!(xixi[0].text, "嘻嘻");
+    }
+
+    #[test]
+    fn prefix_typing_and_short_domain_jianpin_respect_everyday_words() {
+        let mut pipe = IntelligencePipeline::default();
+        let ctx = InputContext::default();
+
+        for (code, rime_top) in [("suanf", "算法"), ("ruanj", "软件"), ("diann", "电脑")] {
+            let out = pipe.rank(
+                code,
+                &ctx,
+                &[rime_top.to_owned()],
+                &[],
+                1000,
+                |_, _| vec!["误纠词".to_owned()],
+            );
+            assert_eq!(out[0].text, rime_top, "prefix {code} lost {rime_top}");
+        }
+
+        // Without tech context, `ky` keeps everyday `可以` at #1 while keeping `开源` accessible
+        let ky = pipe.rank(
+            "ky",
+            &ctx,
+            &["可以".to_owned(), "科研".to_owned()],
+            &[],
+            1000,
+            |_, _| Vec::new(),
+        );
+        assert_eq!(ky[0].text, "可以");
+        assert!(ky.iter().any(|c| c.text == "开源"));
+
+        // With coding context active, `开源` promotes to #1
+        pipe.set_short_context(&ctx, Some("我正在写Rust代码"));
+        let ky_tech = pipe.rank(
+            "ky",
+            &ctx,
+            &["可以".to_owned(), "科研".to_owned()],
+            &[],
+            1000,
+            |_, _| Vec::new(),
+        );
+        assert_eq!(ky_tech[0].text, "开源");
+    }
+
+    #[test]
+    fn attached_hotword_adapter_ranks_word_formation_and_predicts_next() {
+        let mut pipe = IntelligencePipeline::default();
+        let ctx = InputContext::default();
+        let private_ctx = InputContext::new(lexora_engine::FieldKind::Normal, true);
+
+        // Minimal GRU base model matching the tiny adapter vocab.
+        let vocab: Vec<String> = ["<pad>", "<unk>", "<bos>", "<eos>", "具", "身", "智", "能"]
+            .into_iter()
+            .map(ToOwned::to_owned)
+            .collect();
+        let mut base_bytes = Vec::new();
+        let d = 8usize;
+        let v = vocab.len();
+        let mk_i8 = |r: usize, c: usize| -> Vec<u8> {
+            let mut p = Vec::new();
+            let vals = vec![0.05f32; r * c];
+            let max_abs = 0.05f32;
+            p.extend_from_slice(&(r as u32).to_le_bytes());
+            p.extend_from_slice(&(c as u32).to_le_bytes());
+            let scale = max_abs / 127.0;
+            for _ in 0..r {
+                p.extend_from_slice(&scale.to_le_bytes());
+            }
+            for _ in &vals {
+                p.push(127u8);
+            }
+            p
+        };
+        let push_sec = |out: &mut Vec<u8>, id: u32, payload: &[u8]| {
+            out.extend_from_slice(&id.to_le_bytes());
+            out.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+            out.extend_from_slice(payload);
+        };
+        let push_f32_sec = |out: &mut Vec<u8>, name: &str, dims: &[usize], vals: &[f32]| {
+            let mut p = Vec::new();
+            let nb = name.as_bytes();
+            p.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+            p.extend_from_slice(nb);
+            p.push(dims.len() as u8);
+            for &dim in dims {
+                p.extend_from_slice(&(dim as u32).to_le_bytes());
+            }
+            for &val in vals {
+                p.extend_from_slice(&val.to_le_bytes());
+            }
+            push_sec(out, 2, &p);
+        };
+        let push_i8_sec = |out: &mut Vec<u8>, name: &str, r: usize, c: usize| {
+            let mut p = Vec::new();
+            let nb = name.as_bytes();
+            p.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+            p.extend_from_slice(nb);
+            p.extend_from_slice(&mk_i8(r, c));
+            push_sec(out, 3, &p);
+        };
+
+        base_bytes.extend_from_slice(b"LXMD");
+        base_bytes.extend_from_slice(&1u32.to_le_bytes());
+        base_bytes.extend_from_slice(&1u32.to_le_bytes()); // MODEL_TYPE_GRU
+        base_bytes.extend_from_slice(&1u32.to_le_bytes());
+        base_bytes.extend_from_slice(&(v as u32).to_le_bytes());
+        base_bytes.extend_from_slice(&(d as u32).to_le_bytes());
+        base_bytes.extend_from_slice(&1u32.to_le_bytes());
+        base_bytes.extend_from_slice(&0u32.to_le_bytes());
+
+        let mut vp = Vec::new();
+        vp.extend_from_slice(&(v as u32).to_le_bytes());
+        for tok in &vocab {
+            let tb = tok.as_bytes();
+            vp.extend_from_slice(&(tb.len() as u16).to_le_bytes());
+            vp.extend_from_slice(tb);
+        }
+        push_sec(&mut base_bytes, 1, &vp);
+        push_i8_sec(&mut base_bytes, "embed", v, d);
+        push_i8_sec(&mut base_bytes, "gru.0.w_ih", 3 * d, d);
+        push_i8_sec(&mut base_bytes, "gru.0.w_hh", 3 * d, d);
+        push_f32_sec(&mut base_bytes, "gru.0.b_ih", &[3 * d], &vec![0.0; 3 * d]);
+        push_f32_sec(&mut base_bytes, "gru.0.b_hh", &[3 * d], &vec![0.0; 3 * d]);
+        push_f32_sec(&mut base_bytes, "out_bias", &[v], &vec![0.0; v]);
+
+        pipe.load_model_bytes(&base_bytes, None).unwrap();
+        let base_sha = pipe.model.as_ref().unwrap().sha256_hex.clone();
+
+        let adapter_bytes = encode_personal_adapter_lxmd_with_hotwords(
+            d,
+            4,
+            v,
+            &vec![0.0; 4 * d],
+            &[0.0; 4],
+            &vec![0.0; d * 4],
+            &vec![0.0; d],
+            &vec![0.0; v],
+            &[("智能".to_owned(), 2.8), ("具身智能".to_owned(), 3.2)],
+            &[("具身".to_owned(), "智能".to_owned(), 3.5)],
+            &[HotwordLexiconEntry {
+                pinyin: "ju shen zhi neng".to_owned(),
+                text: "具身智能".to_owned(),
+                weight: 4.5,
+            }],
+            &PersonalAdapterMetadata {
+                schema: "lexora-personal-adapter-v1".to_owned(),
+                base_model_sha256: base_sha,
+                alpha: 1.0,
+                version: "hotword-test".to_owned(),
+                created_unix_sec: 1_700_000_000,
+                archived_samples: 1,
+                train_steps: 1,
+                ema_decay: 0.7,
+            },
+        )
+        .unwrap();
+        pipe.load_personal_adapter_bytes(&adapter_bytes, None).unwrap();
+
+        let full = pipe.rank(
+            "jushenzhineng",
+            &ctx,
+            &["据申支能".to_owned()],
+            &[],
+            1000,
+            |_, _| Vec::new(),
+        );
+        assert_eq!(full[0].text, "具身智能");
+
+        let jp = pipe.rank(
+            "jszn",
+            &ctx,
+            &["精神".to_owned()],
+            &[],
+            1000,
+            |_, _| Vec::new(),
+        );
+        assert_eq!(jp[0].text, "具身智能");
+
+        pipe.set_short_context(&ctx, Some("具身"));
+        let nexts = pipe.predict_next(&ctx, 1000, 5);
+        assert_eq!(nexts.first().map(String::as_str), Some("智能"));
+
+        assert!(pipe.predict_next(&private_ctx, 1000, 5).is_empty());
     }
 }

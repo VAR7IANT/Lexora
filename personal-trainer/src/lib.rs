@@ -13,6 +13,8 @@
 pub mod adapter_train;
 pub mod archive;
 pub mod gate;
+pub mod hotwords;
+pub mod pinyin_gen;
 pub mod privacy;
 pub mod signing;
 
@@ -21,7 +23,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use lexora_intelligence::{
-    encode_personal_adapter_lxmd, ContextLm, LoadedModelBundle, ModelError, PersonalAdapterMetadata,
+    encode_personal_adapter_lxmd_with_hotwords, ContextLm, LoadedModelBundle, ModelError,
+    PersonalAdapterMetadata,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -34,6 +37,7 @@ use crate::archive::{
     HabitArchive,
 };
 use crate::gate::{evaluate_quality_gate, GateConfig, GateReport};
+use crate::hotwords::HotwordPolicy;
 use crate::signing::{load_signing_key, sha256_hex, sign_adapter_bytes, SigningError};
 
 #[derive(Debug, Error)]
@@ -68,6 +72,8 @@ pub struct RunCycleOptions {
     pub max_personal_tokens: usize,
     pub max_replay_tokens: usize,
     pub max_personal_bigrams: usize,
+    pub hotword_policy: HotwordPolicy,
+    pub max_hotwords: usize,
     pub now_unix_sec: Option<u64>,
 }
 
@@ -79,6 +85,7 @@ pub struct CycleReport {
     pub newly_cached_habits: usize,
     pub train_tokens_loaded: usize,
     pub replay_tokens_loaded: usize,
+    pub hotwords_exported: usize,
     pub train_summary: TrainSummary,
     pub gate_report: GateReport,
     pub adapter_bytes: usize,
@@ -121,7 +128,9 @@ pub fn run_incremental_cycle(opts: &RunCycleOptions) -> Result<CycleReport, Pipe
         &opts.archive_policy,
         opts.max_personal_tokens,
     )?;
-    if train_features.is_empty() {
+    let exported_hotwords =
+        archive.export_hotword_lexicon(now_sec, &opts.hotword_policy, opts.max_hotwords)?;
+    if train_features.is_empty() && exported_hotwords.is_empty() {
         return Err(TrainError::NoSamples.into());
     }
     let holdout_habits = archive.load_habits(Some(true))?;
@@ -148,21 +157,33 @@ pub fn run_incremental_cycle(opts: &RunCycleOptions) -> Result<CycleReport, Pipe
         AdapterCheckpoint::new_zero_identity(base_sha.clone(), d, r, v, opts.train_config.seed)
     });
 
-    // 4. Run incremental AdamW training
-    let embed_f32 = base_gru.dequantize_embed_f32();
-    let train_summary = train_personal_adapter(
-        &mut working_ckpt,
-        &embed_f32,
-        base_gru.out_bias(),
-        &train_features,
-        &replay_features,
-        &opts.train_config,
-    )?;
-
-    // Smoothly blend toward previous accepted version via EMA (skip on cold start)
-    if let Some(prev) = &prev_ckpt {
-        working_ckpt.apply_ema_from(prev, opts.train_config.ema_decay);
-    }
+    // 4. Run incremental AdamW training when habit token features exist (zero-step cold start for pure hotwords)
+    let train_summary = if train_features.is_empty() {
+        TrainSummary {
+            steps_run: 0,
+            tokens_processed: 0,
+            initial_loss: 0.0,
+            final_loss: 0.0,
+            elapsed_secs: 0.0,
+            tokens_per_sec: 0.0,
+            stopped_by_time_budget: false,
+        }
+    } else {
+        let embed_f32 = base_gru.dequantize_embed_f32();
+        let summary = train_personal_adapter(
+            &mut working_ckpt,
+            &embed_f32,
+            base_gru.out_bias(),
+            &train_features,
+            &replay_features,
+            &opts.train_config,
+        )?;
+        // Smoothly blend toward previous accepted version via EMA (skip on cold start)
+        if let Some(prev) = &prev_ckpt {
+            working_ckpt.apply_ema_from(prev, opts.train_config.ema_decay);
+        }
+        summary
+    };
 
     // 5. Extract personal archived bigrams, then run automatic safe-alpha calibration:
     //    try full configured `alpha` first, and only dial down if a borderline general
@@ -190,7 +211,7 @@ pub fn run_incremental_cycle(opts: &RunCycleOptions) -> Result<CycleReport, Pipe
             train_steps: working_ckpt.total_steps,
             ema_decay: opts.train_config.ema_decay,
         };
-        let bytes = encode_personal_adapter_lxmd(
+        let bytes = encode_personal_adapter_lxmd_with_hotwords(
             d,
             r,
             v,
@@ -201,6 +222,7 @@ pub fn run_incremental_cycle(opts: &RunCycleOptions) -> Result<CycleReport, Pipe
             &working_ckpt.delta_bias,
             &personal_unigrams,
             &personal_bigrams,
+            &exported_hotwords,
             &metadata,
         )?;
         let sha = sha256_hex(&bytes);
@@ -273,6 +295,7 @@ pub fn run_incremental_cycle(opts: &RunCycleOptions) -> Result<CycleReport, Pipe
         newly_cached_habits,
         train_tokens_loaded: train_features.len(),
         replay_tokens_loaded: replay_features.len(),
+        hotwords_exported: exported_hotwords.len(),
         train_summary,
         gate_report,
         adapter_bytes: adapter_bytes.len(),

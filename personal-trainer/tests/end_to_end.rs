@@ -4,10 +4,13 @@
 use std::fs;
 use std::path::PathBuf;
 
-use lexora_intelligence::{IntelligenceConfig, IntelligencePipeline, LoadedModelBundle};
+use lexora_intelligence::{
+    FieldKind, InputContext, IntelligenceConfig, IntelligencePipeline, LoadedModelBundle,
+};
 use lexora_personal_trainer::adapter_train::AdapterTrainConfig;
 use lexora_personal_trainer::archive::{ArchivePolicy, HabitArchive, HabitEventInput};
 use lexora_personal_trainer::gate::GateConfig;
+use lexora_personal_trainer::hotwords::{fetch_hotwords, HotwordPolicy};
 use lexora_personal_trainer::signing::{
     generate_keypair_files, verify_adapter_bytes, AdapterSignatureManifest,
 };
@@ -153,6 +156,8 @@ fn end_to_end_real_v3_model_archive_train_gate_sign_and_hotload() {
         max_personal_tokens: 1000,
         max_replay_tokens: 300,
         max_personal_bigrams: 500,
+        hotword_policy: HotwordPolicy::default(),
+        max_hotwords: 3_000,
         now_unix_sec: Some(now),
     };
 
@@ -280,6 +285,8 @@ fn quality_gate_rejects_overfitted_adapter_without_publishing() {
         max_personal_tokens: 200,
         max_replay_tokens: 0,
         max_personal_bigrams: 100,
+        hotword_policy: HotwordPolicy::default(),
+        max_hotwords: 3_000,
         now_unix_sec: Some(now),
     };
 
@@ -290,4 +297,208 @@ fn quality_gate_rejects_overfitted_adapter_without_publishing() {
         report.gate_report
     );
     assert!(!out_dir.join("current.lxmd").exists());
+}
+
+fn build_test_gru_lxmd(vocab: &[&str], hidden_dim: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    let v = vocab.len();
+    let push_sec = |buf: &mut Vec<u8>, id: u32, payload: &[u8]| {
+        buf.extend_from_slice(&id.to_le_bytes());
+        buf.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+        buf.extend_from_slice(payload);
+    };
+    let push_i8 = |buf: &mut Vec<u8>, name: &str, r: usize, c: usize| {
+        let mut p = Vec::new();
+        let nb = name.as_bytes();
+        p.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+        p.extend_from_slice(nb);
+        p.extend_from_slice(&(r as u32).to_le_bytes());
+        p.extend_from_slice(&(c as u32).to_le_bytes());
+        let scale = 0.05f32 / 127.0;
+        for _ in 0..r {
+            p.extend_from_slice(&scale.to_le_bytes());
+        }
+        for _ in 0..(r * c) {
+            p.push(127u8);
+        }
+        push_sec(buf, 3, &p);
+    };
+    let push_f32 = |buf: &mut Vec<u8>, name: &str, vals: &[f32]| {
+        let mut p = Vec::new();
+        let nb = name.as_bytes();
+        p.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+        p.extend_from_slice(nb);
+        p.push(1u8);
+        p.extend_from_slice(&(vals.len() as u32).to_le_bytes());
+        for &val in vals {
+            p.extend_from_slice(&val.to_le_bytes());
+        }
+        push_sec(buf, 2, &p);
+    };
+
+    out.extend_from_slice(b"LXMD");
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&1u32.to_le_bytes()); // MODEL_TYPE_GRU
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&(v as u32).to_le_bytes());
+    out.extend_from_slice(&(hidden_dim as u32).to_le_bytes());
+    out.extend_from_slice(&1u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+
+    let mut vp = Vec::new();
+    vp.extend_from_slice(&(v as u32).to_le_bytes());
+    for &tok in vocab {
+        let tb = tok.as_bytes();
+        vp.extend_from_slice(&(tb.len() as u16).to_le_bytes());
+        vp.extend_from_slice(tb);
+    }
+    push_sec(&mut out, 1, &vp);
+    push_i8(&mut out, "embed", v, hidden_dim);
+    push_i8(&mut out, "gru.0.w_ih", 3 * hidden_dim, hidden_dim);
+    push_i8(&mut out, "gru.0.w_hh", 3 * hidden_dim, hidden_dim);
+    push_f32(&mut out, "gru.0.b_ih", &vec![0.0; 3 * hidden_dim]);
+    push_f32(&mut out, "gru.0.b_hh", &vec![0.0; 3 * hidden_dim]);
+    push_f32(&mut out, "out_bias", &vec![0.0; v]);
+    out
+}
+
+#[test]
+fn end_to_end_hotwords_fetch_archive_train_sign_and_hotload() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db_path = tmp.path().join("habits.sqlite3");
+    let key_dir = tmp.path().join("keys");
+    let out_dir = tmp.path().join("out");
+    let fixture_path = tmp.path().join("hotwords.json");
+    let base_model = tmp.path().join("base_gru.lxmd");
+
+    let (priv_key, pub_hex) = generate_keypair_files(&key_dir).unwrap();
+    fs::write(
+        &base_model,
+        build_test_gru_lxmd(
+            &["<pad>", "<unk>", "<bos>", "<eos>", "具", "身", "智", "能", "低", "空", "经", "济"],
+            8,
+        ),
+    )
+    .unwrap();
+    fs::write(
+        &fixture_path,
+        r#"{
+            "data": {
+                "cards": [
+                    {
+                        "content": [
+                            {"word": "具身智能"},
+                            {"word": "低空经济"},
+                            {"word": "黑神话悟空"},
+                            {"word": "sk-proj-secret123456789012345"},
+                            {"word": "13812345678"}
+                        ]
+                    }
+                ]
+            }
+        }"#,
+    )
+    .unwrap();
+
+    let hw_policy = HotwordPolicy {
+        sources: vec![format!("file:{}", fixture_path.display())],
+        max_hotwords: 100,
+        ..Default::default()
+    };
+    let fetch_rep = fetch_hotwords(&hw_policy);
+    assert!(fetch_rep.accepted.iter().any(|h| h.text == "具身智能"));
+    assert!(fetch_rep.accepted.iter().any(|h| h.text == "低空经济"));
+    assert!(fetch_rep.accepted.iter().any(|h| h.text == "黑神话悟空"));
+    assert!(fetch_rep
+        .accepted
+        .iter()
+        .all(|h| !h.text.contains("sk-") && h.text != "13812345678"));
+
+    let now = 1_796_620_800u64;
+    let mut archive = HabitArchive::open(&db_path).unwrap();
+    let archive_policy = ArchivePolicy::default();
+    let upsert_rep = archive
+        .upsert_hotwords(&fetch_rep.accepted, now, &hw_policy, &archive_policy)
+        .unwrap();
+    assert_eq!(upsert_rep.inserted, 3);
+    assert!(upsert_rep.collocations_ingested >= 2);
+
+    let opts = RunCycleOptions {
+        db_path: db_path.clone(),
+        base_model_path: base_model.clone(),
+        expected_base_sha256: None,
+        out_dir: out_dir.clone(),
+        replay_corpus_path: None,
+        homophone_gate_tsv: None,
+        signing_key_path: Some(priv_key),
+        archive_policy,
+        train_config: AdapterTrainConfig {
+            bottleneck_dim: 4,
+            alpha: 0.5,
+            steps: 10,
+            batch_size: 4,
+            seed: 42,
+            ..Default::default()
+        },
+        gate_config: GateConfig::default(),
+        max_personal_tokens: 500,
+        max_replay_tokens: 0,
+        max_personal_bigrams: 500,
+        hotword_policy: hw_policy,
+        max_hotwords: 100,
+        now_unix_sec: Some(now),
+    };
+
+    let report = run_incremental_cycle(&opts).unwrap();
+    assert_eq!(report.hotwords_exported, 3);
+    assert!(report.promoted, "gate rejected: {}", report.gate_report.reason);
+
+    let cur_adapter = out_dir.join("current.lxmd");
+    let cur_sig = out_dir.join("current.sig.json");
+    let adapter_bytes = fs::read(&cur_adapter).unwrap();
+    let sig_manifest: AdapterSignatureManifest =
+        serde_json::from_slice(&fs::read(&cur_sig).unwrap()).unwrap();
+    let base_bundle = LoadedModelBundle::load_file(&base_model, None).unwrap();
+    verify_adapter_bytes(
+        &adapter_bytes,
+        &sig_manifest,
+        &pub_hex,
+        &base_bundle.sha256_hex,
+    )
+    .unwrap();
+
+    let mut pipeline = IntelligencePipeline::new(IntelligenceConfig::default());
+    pipeline.load_model_file(&base_model, None).unwrap();
+    pipeline
+        .load_personal_adapter_file(&cur_adapter, Some(&sig_manifest.adapter_sha256))
+        .unwrap();
+
+    let normal = InputContext::default();
+    let private_ctx = InputContext::new(FieldKind::Normal, true);
+
+    let full = pipeline.rank(
+        "jushenzhineng",
+        &normal,
+        &["据申支能".to_owned()],
+        &[],
+        now,
+        |_, _| Vec::new(),
+    );
+    assert_eq!(full[0].text, "具身智能");
+
+    let jianpin = pipeline.rank(
+        "dkjj",
+        &normal,
+        &["大卡".to_owned()],
+        &[],
+        now,
+        |_, _| Vec::new(),
+    );
+    assert_eq!(jianpin[0].text, "低空经济");
+
+    pipeline.set_short_context(&normal, Some("具身"));
+    let nexts = pipeline.predict_next(&normal, now, 5);
+    assert_eq!(nexts.first().map(String::as_str), Some("智能"));
+
+    assert!(pipeline.predict_next(&private_ctx, now, 5).is_empty());
 }
